@@ -205,6 +205,36 @@ def club_code_of(guild_id, uid):
     return r["code"] if r else "—"
 
 
+# ───────────── LEAGUE TABLE (plain text, GLP style) ─────────────
+def rank_icon(n):
+    if n <= 3:
+        return ["🥇", "🥈", "🥉"][n - 1]
+    if n == 10:
+        return "🔟"
+    return "".join(f"{c}\ufe0f\u20e3" for c in str(n))
+
+def table_text(comp, season, table, matchday=None, final=False):
+    """League table as a plain-text message (club roles are shown as @mentions)."""
+    info = COMPS[comp]
+    sep = "─" * 20
+    rows = [f"{rank_icon(n)} <@&{r['role_id']}> — {r['pts']} pts | {r['so']} SO" for n, r in enumerate(table, 1)]
+    if final:
+        head = f"🏁 **{info['title']} FINAL TABLE**"
+        sub = f"*{LEAGUE_NAME} SEASON {season} FINAL STANDINGS*"
+        foot = f"⚽ *{LEAGUE_NAME} ENGINE • SEASON {season} COMPLETE*"
+    else:
+        head = f"🏆 **{info['title']} LEAGUE TABLE**"
+        parts = [f"{LEAGUE_NAME} SEASON {season}"]
+        if comp != "league":
+            parts.append(info["label"].upper())
+        if matchday:
+            parts.append(f"MATCHDAY {matchday}")
+        parts.append(f"{datetime.now(TZ):%Y/%m/%d}")
+        sub = f"*{' '.join(parts)} · Season {season}*"
+        foot = f"⚽ *{LEAGUE_NAME} ENGINE • OFFICIAL STANDINGS*"
+    return "\n".join([head, sub, sep, *(rows or ["No clubs yet."]), sep, foot])
+
+
 # ───────────── PLAYER STATS, RATINGS, BALLON D'OR ─────────────
 # A "player" is a club president. Their numbers come from their club's results while they were president.
 RATING_MIN, RATING_MAX = 75, 98
@@ -632,17 +662,9 @@ class ResultsModal(discord.ui.Modal):
         notes = [await post_to(i, RESULT_CHANNELS[comp], "Matchday results", embed=emb)]
 
         # 2) league table (separate message, table channel)
-        medals = ["🥇", "🥈", "🥉"]
-        rows = []
-        for r, row in enumerate(table, 1):
-            gain = scores.get(row["role_id"], (0, 0))[0]
-            icon = medals[r - 1] if r <= 3 else f"`{r:>2}`"
-            rows.append(f"{icon} <@&{row['role_id']}> — **{row['pts']}** pts • {row['so']} ⭐ *(+{gain})*")
-        tbl = discord.Embed(title=f"🏆 {info['title']} • LEAGUE TABLE",
-                            description=f"*Season {season} • after Matchday {md['number']}*\n\n" + "\n".join(rows),
-                            color=0xF1C40F)
-        tbl.set_footer(text=f"{LEAGUE_NAME} ENGINE • OFFICIAL STANDINGS")
-        notes.append(await post_to(i, TABLE_CHANNELS[comp], "League table", embed=tbl))
+        notes.append(await post_to(i, TABLE_CHANNELS[comp], "League table",
+                                   content=table_text(comp, season, table, md["number"]),
+                                   allowed_mentions=discord.AllowedMentions.none()))
 
         # 3) man of the match
         motm = pick_motm(clubs, scores, table)
@@ -744,13 +766,12 @@ async def clubs_cmd(i: discord.Interaction):
 @app_commands.choices(competition=COMP_CHOICES)
 @app_commands.guild_only()
 async def standings_cmd(i: discord.Interaction, competition: str = "league"):
-    season, info = get_season(i.guild.id), COMPS[competition]
-    medals = ["🥇", "🥈", "🥉"]
-    rows = [f"{medals[r - 1] if r <= 3 else f'`{r:>2}`'} <@&{x['role_id']}> — **{x['pts']}** pts • {x['so']} ⭐"
-            for r, x in enumerate(standings(i.guild.id, competition, season), 1)]
-    await i.response.send_message(embed=discord.Embed(
-        title=f"🏆 {info['title']} • LEAGUE TABLE",
-        description=f"*Season {season}*\n\n" + ("\n".join(rows) or "No clubs yet."), color=0xF1C40F))
+    season = get_season(i.guild.id)
+    last = q1("SELECT MAX(number) n FROM matchdays WHERE guild_id=? AND competition=? AND season=? AND status='done'",
+              (i.guild.id, competition, season))
+    await i.response.send_message(
+        table_text(competition, season, standings(i.guild.id, competition, season), last["n"]),
+        allowed_mentions=discord.AllowedMentions.none())
 
 
 @tree.command(name="setseason", description="(Admin) Jump to a season number (use /endseason + /startseason normally)")
@@ -790,7 +811,6 @@ class ConfirmView(discord.ui.View):
 async def finish_season(i: discord.Interaction, season: int):
     guild, notes = i.guild, []
     summary = {"champions": {}, "ballon": []}
-    medals = ["🥇", "🥈", "🥉"]
     champ_lines = []
     for comp, info in COMPS.items():
         if not q1("SELECT 1 FROM matchdays WHERE guild_id=? AND competition=? AND season=? AND status='done'",
@@ -802,12 +822,9 @@ async def finish_season(i: discord.Interaction, season: int):
         top = table[0]
         summary["champions"][comp] = {"role_id": top["role_id"], "code": top["code"], "pts": top["pts"]}
         champ_lines.append(f"{info['emoji']} **{info['label']}:** <@&{top['role_id']}> — {top['pts']} pts")
-        rows = [f"{medals[r - 1] if r <= 3 else f'`{r:>2}`'} <@&{x['role_id']}> — **{x['pts']}** pts • {x['so']} ⭐"
-                for r, x in enumerate(table, 1)]
-        emb = discord.Embed(title=f"🏁 {info['title']} • FINAL TABLE",
-                            description=f"*Season {season} final standings*\n\n" + "\n".join(rows), color=0xF1C40F)
-        emb.set_footer(text=f"{LEAGUE_NAME} ENGINE • SEASON {season} COMPLETE")
-        notes.append(await post_to(i, TABLE_CHANNELS[comp], f"{info['label']} final table", embed=emb))
+        notes.append(await post_to(i, TABLE_CHANNELS[comp], f"{info['label']} final table",
+                                   content=table_text(comp, season, table, final=True),
+                                   allowed_mentions=discord.AllowedMentions.none()))
 
     ballon = ballon_rows(guild.id, season)
     summary["ballon"] = [{"uid": r["uid"], "pts": r["pts"]} for r in ballon[:10]]
