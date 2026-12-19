@@ -9,7 +9,9 @@ SS = 2  # supersampling factor for smooth edges
 
 _BOLD_FONTS = (
     "DejaVuSans-Bold.ttf", "arialbd.ttf", "Arial Bold.ttf", "Arial-BoldMT.ttf",
+    "LiberationSans-Bold.ttf", "NotoSans-Bold.ttf", "Roboto-Bold.ttf", "segoeuib.ttf", "calibrib.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     "/Library/Fonts/Arial Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
 )
 
@@ -48,13 +50,13 @@ def clean_name(name, fallback="PLAYER"):
 
 
 def _fit(draw, text, max_w, start, min_size=14):
+    """Largest font size (<= start) at which text fits max_w."""
     size = start
     while size > min_size:
-        f = _font(size)
-        if draw.textlength(text, font=f) <= max_w:
-            return f
+        if draw.textlength(text, font=_font(size)) <= max_w:
+            return size
         size -= 2
-    return _font(min_size)
+    return min_size
 
 
 def _shield(scale, inset=0.0):
@@ -114,9 +116,7 @@ def render_card(name, club, ovr, avatar_bytes=None, subtitle="", stats=None, mot
     # name
     draw1 = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     nm = clean_name(name).upper()
-    f = _fit(draw1, nm, 300, 36)
-    f = ImageFont.truetype(f.path, f.size * SS) if hasattr(f, "path") else f
-    d.text((W // 2 * SS, 372 * SS), nm, font=f, fill=text + (255,), anchor="mm")
+    d.text((W // 2 * SS, 372 * SS), nm, font=_font(_fit(draw1, nm, 300, 36) * SS), fill=text + (255,), anchor="mm")
 
     # subtitle / MOTM pill
     label = "MAN OF THE MATCH" if motm else subtitle
