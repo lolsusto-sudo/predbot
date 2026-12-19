@@ -1,4 +1,4 @@
-import logging, os, re, sqlite3, time
+import asyncio, json, logging, math, os, re, sqlite3, time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -6,6 +6,8 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 from dotenv import load_dotenv
+
+import cards
 
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
@@ -25,8 +27,21 @@ COMPS = {
 COMP_CHOICES = [app_commands.Choice(name=v["label"], value=k) for k, v in COMPS.items()]
 
 PREDICTIONS_CHANNEL = os.getenv("PREDICTIONS_CHANNEL", "club predictions")
-LEAGUE_CHANNEL = os.getenv("LEAGUE_CHANNEL", "APL league")
-RESULT_CHANNELS = {"league": LEAGUE_CHANNEL, "ucl": LEAGUE_CHANNEL, "nl": LEAGUE_CHANNEL}
+# Matchday results and the table are two separate messages in two separate channels.
+# Channel names are matched ignoring emojis/brackets/dashes, so "「📊」matchday-results" matches "matchday-results".
+_LEAGUE_RESULTS = os.getenv("LEAGUE_RESULTS_CHANNEL", "matchday-results")
+_LEAGUE_TABLE = os.getenv("LEAGUE_TABLE_CHANNEL", "league-table")
+RESULT_CHANNELS = {"league": _LEAGUE_RESULTS,
+                   "ucl": os.getenv("UCL_RESULTS_CHANNEL", "ucl-matchday-results"),
+                   "nl": os.getenv("NL_RESULTS_CHANNEL", _LEAGUE_RESULTS)}
+TABLE_CHANNELS = {"league": _LEAGUE_TABLE,
+                  "ucl": os.getenv("UCL_TABLE_CHANNEL", "ucl-bracket"),
+                  "nl": os.getenv("NL_TABLE_CHANNEL", _LEAGUE_TABLE)}
+MOTM_CHANNEL = os.getenv("MOTM_CHANNEL", "motm")
+BALLON_CHANNEL = os.getenv("BALLON_CHANNEL", "ballon-dor")
+RATINGS_CHANNEL = os.getenv("RATINGS_CHANNEL", "player-ratings")
+HISTORY_CHANNEL = os.getenv("HISTORY_CHANNEL", "history")
+TROPHY_CHANNEL = os.getenv("TROPHY_CHANNEL", "trophy-cabinet")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("predbot")
@@ -54,11 +69,32 @@ CREATE TABLE IF NOT EXISTS predictions(
 CREATE TABLE IF NOT EXISTS matchday_scores(
   matchday_id INTEGER NOT NULL, role_id INTEGER NOT NULL, points INTEGER NOT NULL, so INTEGER NOT NULL,
   PRIMARY KEY(matchday_id, role_id));
+CREATE TABLE IF NOT EXISTS adjustments(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, role_id INTEGER NOT NULL, user_id INTEGER,
+  competition TEXT NOT NULL, season INTEGER NOT NULL, points INTEGER NOT NULL, reason TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS trophies(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+  season INTEGER NOT NULL, name TEXT NOT NULL, points INTEGER NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS ratings(
+  guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, base REAL NOT NULL, PRIMARY KEY(guild_id, user_id));
+CREATE TABLE IF NOT EXISTS motm(
+  matchday_id INTEGER PRIMARY KEY, user_id INTEGER, role_id INTEGER NOT NULL, points INTEGER NOT NULL, so INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS season_history(
+  guild_id INTEGER NOT NULL, season INTEGER NOT NULL, ended_at INTEGER NOT NULL, summary TEXT NOT NULL,
+  PRIMARY KEY(guild_id, season));
 """)
 try:
     con.execute("ALTER TABLE clubs ADD COLUMN president_id INTEGER")
 except sqlite3.OperationalError:
     pass
+try:
+    con.execute("ALTER TABLE matchday_scores ADD COLUMN user_id INTEGER")
+except sqlite3.OperationalError:
+    pass
+# Old rows: credit them to whoever is president of that club now.
+con.execute("""UPDATE matchday_scores SET user_id =
+               (SELECT president_id FROM clubs WHERE clubs.role_id = matchday_scores.role_id)
+               WHERE user_id IS NULL""")
 con.commit()
 
 
@@ -140,18 +176,175 @@ def score_match(p1, p2, actual):
     return 0, 0
 
 def standings(guild_id, comp, season):
-    return q("""
-        SELECT c.role_id, c.code, COALESCE(SUM(s.points),0) AS pts, COALESCE(SUM(s.so),0) AS so
+    scored = """SELECT {agg} FROM matchday_scores ms JOIN matchdays d ON d.id = ms.matchday_id
+                WHERE ms.role_id = c.role_id AND d.guild_id=? AND d.competition=? AND d.season=?"""
+    return q(f"""
+        SELECT c.role_id, c.code,
+          COALESCE(({scored.format(agg='SUM(ms.points)')}), 0)
+          + COALESCE((SELECT SUM(a.points) FROM adjustments a WHERE a.role_id = c.role_id
+                      AND a.guild_id=? AND a.competition=? AND a.season=?), 0) AS pts,
+          COALESCE(({scored.format(agg='SUM(ms.so)')}), 0) AS so
         FROM clubs c
-        LEFT JOIN (SELECT ms.role_id, ms.points, ms.so FROM matchday_scores ms
-                   JOIN matchdays d ON d.id = ms.matchday_id
-                   WHERE d.guild_id=? AND d.competition=? AND d.season=?) s ON s.role_id = c.role_id
         WHERE c.guild_id=?
-        GROUP BY c.role_id ORDER BY pts DESC, so DESC, c.code
-    """, (guild_id, comp, season, guild_id))
+        ORDER BY pts DESC, so DESC, c.code
+    """, (guild_id, comp, season, guild_id, comp, season, guild_id, comp, season, guild_id))
 
 def fmt_pred(r):
     return f"`{r['p1h']}-{r['p1a']}` • `{r['p2h']}-{r['p2a']}`"
+
+
+def set_setting(guild_id, key, value):
+    ex("INSERT OR REPLACE INTO settings VALUES(?,?,?)", (guild_id, key, str(value)))
+
+def season_ended(guild_id):
+    r = q1("SELECT value FROM settings WHERE guild_id=? AND key='season_status'", (guild_id,))
+    return bool(r) and r["value"] == "ended"
+
+def club_code_of(guild_id, uid):
+    r = q1("SELECT code FROM clubs WHERE guild_id=? AND president_id=? ORDER BY code LIMIT 1", (guild_id, uid))
+    return r["code"] if r else "—"
+
+
+# ───────────── PLAYER STATS, RATINGS, BALLON D'OR ─────────────
+# A "player" is a club president. Their numbers come from their club's results while they were president.
+RATING_MIN, RATING_MAX = 75, 98
+RATING_SCALE = float(os.getenv("RATING_SCALE", "1000"))   # bigger = ratings climb more slowly
+W_LEAGUE, W_TOURN, W_SPOT_ON, W_TROPHY = 1.0, 1.25, 2.0, 3.0
+
+TROPHY_PRESETS = {"league": ("League Title", 20), "ucl": ("Champions League", 25),
+                  "nl": ("Nations League", 15), "other": ("Trophy", 10)}
+TROPHY_CHOICES = [app_commands.Choice(name=f"{n} ({p} pts)", value=k) for k, (n, p) in TROPHY_PRESETS.items()]
+
+
+def player_stats(guild_id, season=None):
+    """Totals per user id: league/tournament points, spot-ons, trophy points. season=None -> whole career."""
+    stats = {}
+
+    def row(uid):
+        return stats.setdefault(uid, {"league": 0, "tourn": 0, "so": 0, "trophy": 0, "trophies": 0})
+
+    args = (guild_id,) + ((season,) if season is not None else ())
+    sf = " AND d.season=?" if season is not None else ""
+    for r in q("""SELECT ms.user_id uid, d.competition comp, SUM(ms.points) pts, SUM(ms.so) so
+                  FROM matchday_scores ms JOIN matchdays d ON d.id = ms.matchday_id
+                  WHERE d.guild_id=? AND ms.user_id IS NOT NULL""" + sf + " GROUP BY ms.user_id, d.competition", args):
+        s = row(r["uid"])
+        s["league" if r["comp"] == "league" else "tourn"] += r["pts"]
+        s["so"] += r["so"]
+    sf = " AND season=?" if season is not None else ""
+    for r in q("""SELECT user_id uid, competition comp, SUM(points) pts FROM adjustments
+                  WHERE guild_id=? AND user_id IS NOT NULL""" + sf + " GROUP BY user_id, competition", args):
+        row(r["uid"])["league" if r["comp"] == "league" else "tourn"] += r["pts"]
+    for r in q("SELECT user_id uid, SUM(points) pts, COUNT(*) n FROM trophies WHERE guild_id=?" + sf + " GROUP BY user_id", args):
+        s = row(r["uid"])
+        s["trophy"] += r["pts"]
+        s["trophies"] += r["n"]
+    return stats
+
+
+def rating_gain(s):
+    """How far above the 75 floor a player's results have carried them (diminishing returns, never past 98)."""
+    if not s:
+        return 0.0
+    score = W_LEAGUE * s["league"] + W_TOURN * s["tourn"] + W_SPOT_ON * s["so"] + W_TROPHY * s["trophy"]
+    return (RATING_MAX - RATING_MIN) * (1 - math.exp(-max(score, 0) / RATING_SCALE))
+
+def rating_value(base, s):
+    return int(max(RATING_MIN, min(RATING_MAX, round(base + rating_gain(s)))))
+
+def rating_of(guild_id, uid, stats=None):
+    stats = stats if stats is not None else player_stats(guild_id)
+    b = q1("SELECT base FROM ratings WHERE guild_id=? AND user_id=?", (guild_id, uid))
+    return rating_value(b["base"] if b else RATING_MIN, stats.get(uid))
+
+def all_ratings(guild_id):
+    """{user_id: (ovr, club_code)} for every current club president."""
+    stats = player_stats(guild_id)
+    bases = {r["user_id"]: r["base"] for r in q("SELECT user_id, base FROM ratings WHERE guild_id=?", (guild_id,))}
+    out = {}
+    for c in q("SELECT * FROM clubs WHERE guild_id=? AND president_id IS NOT NULL", (guild_id,)):
+        uid = c["president_id"]
+        out[uid] = (rating_value(bases.get(uid, RATING_MIN), stats.get(uid)), c["code"])
+    return out
+
+
+def ballon_rows(guild_id, season):
+    """Ballon d'Or table: trophy points + 1 point per spot-on in completed matchdays."""
+    rows = [{"uid": uid, "pts": s["trophy"] + s["so"], "trophy": s["trophy"], "so": s["so"]}
+            for uid, s in player_stats(guild_id, season).items() if s["trophy"] + s["so"] > 0]
+    return sorted(rows, key=lambda r: (-r["pts"], -r["trophy"], -r["so"], r["uid"]))
+
+def ballon_embed(guild_id, season, final=False):
+    lines = [f"**{n}.** <@{r['uid']}> — **{r['pts']} pts** · 🏆 {r['trophy']} trophy pts · 🎯 {r['so']} spot-on pts"
+             for n, r in enumerate(ballon_rows(guild_id, season)[:10], 1)]
+    emb = discord.Embed(
+        title=f"🏆 {LEAGUE_NAME} Season {season} — Ballon d'Or {'FINAL ' if final else ''}Top 10",
+        description="Season points from trophies and spot-ons earned in fully completed matchdays.\n\n"
+                    + ("\n".join(lines) or "*No points yet.*"),
+        color=0xF1C40F)
+    emb.set_footer(text="Trophies are recorded by admins; spot-on points are awarded once per completed matchday.")
+    return emb
+
+
+def pick_motm(clubs, scores, table):
+    """One winner per matchday: most points, then spot-ons, then season points, then club code."""
+    season_pts = {r["role_id"]: r["pts"] for r in table}
+    best = None
+    for c in clubs:
+        pts, so = scores.get(c["role_id"], (0, 0))
+        if not c["president_id"] or pts <= 0:
+            continue
+        key = (-pts, -so, -season_pts.get(c["role_id"], 0), c["code"])
+        if best is None or key < best[0]:
+            best = (key, pts, so, c)
+    return best[1:] if best else None
+
+
+# ───────────── POSTING HELPERS ─────────────
+async def resolve_member(guild, uid):
+    m = guild.get_member(uid)
+    if m is None:
+        try:
+            m = await guild.fetch_member(uid)
+        except discord.HTTPException:
+            return None, None
+    return m.display_name, m
+
+async def make_card_file(guild, uid, club_code, ovr, **card_kw):
+    name, member = await resolve_member(guild, uid)
+    avatar = None
+    if member:
+        try:
+            avatar = await member.display_avatar.replace(size=256, static_format="png").read()
+        except discord.HTTPException:
+            pass
+    buf = await asyncio.to_thread(cards.render_card, name or "Player", club_code, ovr, avatar,
+                                  league=LEAGUE_NAME, **card_kw)
+    return discord.File(buf, filename="card.png"), name
+
+async def post_to(i, name, label, **kwargs):
+    """Send to the named channel (falls back to where the command was used). Returns a status line."""
+    ch = find_channel(i.guild, name)
+    target = ch or i.channel
+    try:
+        await target.send(**kwargs)
+    except discord.HTTPException as e:
+        log.warning("Could not post %s to %s: %s", label, target, e)
+        return f"❌ {label}: couldn't post in {target.mention} (Discord error {e.status})"
+    return f"✅ {label} → {ch.mention}" if ch else f"⚠️ {label}: channel `{name}` not found, posted here instead"
+
+async def post_motm(i, comp, md, club, pts, so, ovr):
+    uid, info = club["president_id"], COMPS[comp]
+    file, name = await make_card_file(i.guild, uid, club["code"], ovr, motm=True)
+    who = name or f"<@{uid}>"
+    tag = "" if comp == "league" else f"{info['label'].upper()} "
+    emb = discord.Embed(title=f"🏆 {LEAGUE_NAME} MAN OF THE MATCH",
+                        description=f"**{who}** · {club['code']}\n\n**{pts} MOTM points** (scored prediction points)\n**{so} Spot Ons**",
+                        color=info["color"])
+    emb.set_image(url="attachment://card.png")
+    emb.set_footer(text=f"{LEAGUE_NAME} SEASON {md['season']} {tag}MATCHDAY {md['number']} "
+                        f"{datetime.now(TZ):%Y/%m/%d} · One winner for the whole matchday")
+    return await post_to(i, MOTM_CHANNEL, "Man of the Match", embed=emb, file=file)
 
 
 # ───────────── BOT ─────────────
@@ -370,6 +563,9 @@ class SendMatchdayModal(discord.ui.Modal):
 async def sendmatchday(i: discord.Interaction, competition: str = "league"):
     if not is_admin(i):
         return await deny(i)
+    if season_ended(i.guild.id):
+        return await i.response.send_message(
+            f"Season {get_season(i.guild.id)} is closed. Use `/startseason` first.", ephemeral=True)
     await i.response.send_modal(SendMatchdayModal(competition))
 
 
@@ -396,6 +592,8 @@ class ResultsModal(discord.ui.Modal):
         await i.response.defer(ephemeral=True)
 
         guild, md, comp = i.guild, self.md, self.comp
+        info, season = COMPS[comp], self.md["season"]
+        ratings_before = all_ratings(guild.id)
         for m, (h, a) in results:
             ex("UPDATE matches SET home_goals=?, away_goals=? WHERE id=?", (h, a, m["id"]))
 
@@ -409,10 +607,13 @@ class ResultsModal(discord.ui.Modal):
                     sp, s = score_match((p["p1h"], p["p1a"]), (p["p2h"], p["p2a"]), actual)
                     pts, so = pts + sp, so + s
             scores[c["role_id"]] = (pts, so)
-            ex("INSERT OR REPLACE INTO matchday_scores VALUES(?,?,?,?)", (md["id"], c["role_id"], pts, so))
+            ex("INSERT OR REPLACE INTO matchday_scores(matchday_id,role_id,points,so,user_id) VALUES(?,?,?,?,?)",
+               (md["id"], c["role_id"], pts, so, c["president_id"]))
         ex("UPDATE matchdays SET status='done' WHERE id=?", (md["id"],))
+        ratings_after = all_ratings(guild.id)
+        table = standings(guild.id, comp, season)
 
-        info = COMPS[comp]
+        # 1) matchday results (its own message, results channel)
         emb = discord.Embed(
             title=f"{info['emoji']} {info['title']} • MATCHDAY {md['number']} RESULTS",
             description="**FINAL SCORES**\n" + "\n".join(f"▫️ {m['home']} **{h} – {a}** {m['away']}" for m, (h, a) in results),
@@ -427,11 +628,12 @@ class ResultsModal(discord.ui.Modal):
             val = "  ".join(f"<@&{c['role_id']}>" + (f" {'⭐' * so}" if so else "") for so, c in rows)
             emb.add_field(name=f"{icons[min(n, len(icons) - 1)]} {pts} POINTS", value=val[:1024], inline=False)
         emb.set_footer(text=f"⭐ = Spot On (+{PTS_SPOT_ON}) • {LEAGUE_NAME} ENGINE")
+        notes = [await post_to(i, RESULT_CHANNELS[comp], "Matchday results", embed=emb)]
 
-        season = md["season"]
+        # 2) league table (separate message, table channel)
         medals = ["🥇", "🥈", "🥉"]
         rows = []
-        for r, row in enumerate(standings(guild.id, comp, season), 1):
+        for r, row in enumerate(table, 1):
             gain = scores.get(row["role_id"], (0, 0))[0]
             icon = medals[r - 1] if r <= 3 else f"`{r:>2}`"
             rows.append(f"{icon} <@&{row['role_id']}> — **{row['pts']}** pts • {row['so']} ⭐ *(+{gain})*")
@@ -439,11 +641,29 @@ class ResultsModal(discord.ui.Modal):
                             description=f"*Season {season} • after Matchday {md['number']}*\n\n" + "\n".join(rows),
                             color=0xF1C40F)
         tbl.set_footer(text=f"{LEAGUE_NAME} ENGINE • OFFICIAL STANDINGS")
+        notes.append(await post_to(i, TABLE_CHANNELS[comp], "League table", embed=tbl))
 
-        ch = find_channel(guild, RESULT_CHANNELS[comp])
-        target = ch or i.channel
-        await target.send(embeds=[emb, tbl])
-        await i.followup.send(f"✅ Posted in {target.mention}." if ch else "⚠️ Results channel not found, posted here.", ephemeral=True)
+        # 3) man of the match
+        motm = pick_motm(clubs, scores, table)
+        if motm:
+            pts, so, club = motm
+            ex("INSERT OR REPLACE INTO motm VALUES(?,?,?,?,?)", (md["id"], club["president_id"], club["role_id"], pts, so))
+            ovr = ratings_after.get(club["president_id"], (RATING_MIN, club["code"]))[0]
+            try:
+                notes.append(await post_motm(i, comp, md, club, pts, so, ovr))
+            except Exception:
+                log.exception("MOTM card failed")
+                notes.append("❌ Man of the Match: card failed (see bot log)")
+
+        # 4) rating changes
+        ups = [(new[0], uid, ratings_before.get(uid, (RATING_MIN, new[1]))[0], new[1])
+               for uid, new in ratings_after.items() if new[0] > ratings_before.get(uid, (RATING_MIN, new[1]))[0]]
+        if ups:
+            lines = [f"📈 <@{uid}> **{old} → {new}** · {code}" for new, uid, old, code in sorted(ups, reverse=True)]
+            up_emb = discord.Embed(title=f"{LEAGUE_NAME} ENGINE • RATING UPDATES • {info['label']} MD{md['number']}",
+                                   description="\n".join(lines)[:4096], color=0x2ECC71)
+            notes.append(await post_to(i, RATINGS_CHANNEL, "Rating updates", embed=up_emb))
+        await i.followup.send("\n".join(notes), ephemeral=True)
 
 
 @tree.command(name="matchdaygameresults", description="(Admin) Enter final scores and award points")
@@ -532,14 +752,295 @@ async def standings_cmd(i: discord.Interaction, competition: str = "league"):
         description=f"*Season {season}*\n\n" + ("\n".join(rows) or "No clubs yet."), color=0xF1C40F))
 
 
-@tree.command(name="setseason", description="(Admin) Set the season number")
+@tree.command(name="setseason", description="(Admin) Jump to a season number (use /endseason + /startseason normally)")
 @app_commands.guild_only()
 @app_commands.default_permissions(manage_guild=True)
 async def setseason(i: discord.Interaction, number: int):
     if not is_admin(i):
         return await deny(i)
-    ex("INSERT OR REPLACE INTO settings VALUES(?,?,?)", (i.guild.id, "season", str(number)))
+    set_setting(i.guild.id, "season", number)
+    set_setting(i.guild.id, "season_status", "active")
     await i.response.send_message(f"✅ Season is now **{number}**.", ephemeral=True)
+
+
+# ───────────── SEASONS ─────────────
+class ConfirmView(discord.ui.View):
+    def __init__(self, user_id, on_confirm):
+        super().__init__(timeout=90)
+        self.user_id, self.on_confirm = user_id, on_confirm
+
+    async def interaction_check(self, i: discord.Interaction):
+        if i.user.id != self.user_id:
+            await i.response.send_message("This isn't your prompt.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Confirm", style=discord.ButtonStyle.danger)
+    async def yes(self, i: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await self.on_confirm(i)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def no(self, i: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await i.response.edit_message(content="Cancelled.", view=None)
+
+
+async def finish_season(i: discord.Interaction, season: int):
+    guild, notes = i.guild, []
+    summary = {"champions": {}, "ballon": []}
+    medals = ["🥇", "🥈", "🥉"]
+    champ_lines = []
+    for comp, info in COMPS.items():
+        if not q1("SELECT 1 FROM matchdays WHERE guild_id=? AND competition=? AND season=? AND status='done'",
+                  (guild.id, comp, season)):
+            continue
+        table = standings(guild.id, comp, season)
+        if not table:
+            continue
+        top = table[0]
+        summary["champions"][comp] = {"role_id": top["role_id"], "code": top["code"], "pts": top["pts"]}
+        champ_lines.append(f"{info['emoji']} **{info['label']}:** <@&{top['role_id']}> — {top['pts']} pts")
+        rows = [f"{medals[r - 1] if r <= 3 else f'`{r:>2}`'} <@&{x['role_id']}> — **{x['pts']}** pts • {x['so']} ⭐"
+                for r, x in enumerate(table, 1)]
+        emb = discord.Embed(title=f"🏁 {info['title']} • FINAL TABLE",
+                            description=f"*Season {season} final standings*\n\n" + "\n".join(rows), color=0xF1C40F)
+        emb.set_footer(text=f"{LEAGUE_NAME} ENGINE • SEASON {season} COMPLETE")
+        notes.append(await post_to(i, TABLE_CHANNELS[comp], f"{info['label']} final table", embed=emb))
+
+    ballon = ballon_rows(guild.id, season)
+    summary["ballon"] = [{"uid": r["uid"], "pts": r["pts"]} for r in ballon[:10]]
+    notes.append(await post_to(i, BALLON_CHANNEL, "Ballon d'Or", embed=ballon_embed(guild.id, season, final=True)))
+
+    recap = list(champ_lines)
+    if ballon:
+        recap.append(f"👑 **Ballon d'Or:** <@{ballon[0]['uid']}> — {ballon[0]['pts']} pts")
+    hist = discord.Embed(title=f"📜 {LEAGUE_NAME} SEASON {season} — FINAL RECAP",
+                         description="\n".join(recap) or "*No completed matchdays this season.*", color=0x9B59B6)
+    hist.set_footer(text=f"{LEAGUE_NAME} ENGINE")
+    notes.append(await post_to(i, HISTORY_CHANNEL, "Season recap", embed=hist))
+
+    ex("INSERT OR REPLACE INTO season_history VALUES(?,?,?,?)", (guild.id, season, int(time.time()), json.dumps(summary)))
+    set_setting(guild.id, "season_status", "ended")
+    if not q1("SELECT 1 FROM trophies WHERE guild_id=? AND season=?", (guild.id, season)):
+        notes.append(f"ℹ️ No trophies recorded for Season {season}. Add them with `/addtrophy` (the Ballon d'Or updates by itself).")
+    notes.append(f"Season {season} is closed. Use `/startseason` when you're ready for the next one.")
+    return notes
+
+
+@tree.command(name="endseason", description="(Admin) Close the season: post final tables, Ballon d'Or and recap")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+async def endseason(i: discord.Interaction):
+    if not is_admin(i):
+        return await deny(i)
+    season = get_season(i.guild.id)
+    if season_ended(i.guild.id):
+        return await i.response.send_message(f"Season {season} is already closed. Use `/startseason`.", ephemeral=True)
+    open_ = q("SELECT competition, number FROM matchdays WHERE guild_id=? AND season=? AND status='open'", (i.guild.id, season))
+    if open_:
+        names = ", ".join(f"{COMPS[o['competition']]['label']} MD{o['number']}" for o in open_)
+        return await i.response.send_message(
+            f"⚠️ Finish or cancel these open matchdays first: {names}", ephemeral=True)
+
+    async def go(ci: discord.Interaction):
+        await ci.response.edit_message(content="⏳ Closing the season…", view=None)
+        try:
+            notes = await finish_season(ci, season)
+        except Exception:
+            log.exception("endseason failed")
+            return await ci.edit_original_response(content="❌ Something went wrong closing the season. Check the bot log.")
+        await ci.edit_original_response(content="\n".join(notes))
+
+    await i.response.send_message(
+        f"End **Season {season}**? This posts the final tables, the Ballon d'Or and the recap, and closes the season "
+        f"(no new matchdays until `/startseason`).\n"
+        f"Record trophies with `/addtrophy` first if you haven't.",
+        view=ConfirmView(i.user.id, go), ephemeral=True)
+
+
+@tree.command(name="startseason", description="(Admin) Start the next season (tables reset, ratings carry over)")
+@app_commands.describe(number="Season number (default: next one)")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+async def startseason(i: discord.Interaction, number: app_commands.Range[int, 1, 999] = None):
+    if not is_admin(i):
+        return await deny(i)
+    cur = get_season(i.guild.id)
+    if not season_ended(i.guild.id):
+        return await i.response.send_message(f"Season {cur} is still running. Use `/endseason` first.", ephemeral=True)
+    new = number or cur + 1
+    if new <= cur:
+        return await i.response.send_message(f"The new season must be higher than {cur}.", ephemeral=True)
+    set_setting(i.guild.id, "season", new)
+    set_setting(i.guild.id, "season_status", "active")
+    emb = discord.Embed(
+        title=f"🎬 {LEAGUE_NAME} SEASON {new} HAS STARTED",
+        description="Tables and Ballon d'Or points are back to zero.\nPlayer ratings carry over and keep growing with every result.",
+        color=0x2ECC71)
+    emb.set_footer(text=f"{LEAGUE_NAME} ENGINE")
+    await i.response.send_message(embed=emb)
+
+
+# ───────────── POINT ADJUSTMENTS ─────────────
+async def adjust_points(i, club, points, competition, reason, sign):
+    if not is_admin(i):
+        return await deny(i)
+    c = q1("SELECT * FROM clubs WHERE role_id=? AND guild_id=?", (club.id, i.guild.id))
+    if not c:
+        return await i.response.send_message("That role isn't a registered club. Use /addclub.", ephemeral=True)
+    season = get_season(i.guild.id)
+    before = all_ratings(i.guild.id)
+    ex("""INSERT INTO adjustments(guild_id,role_id,user_id,competition,season,points,reason,created_at)
+          VALUES(?,?,?,?,?,?,?,?)""",
+       (i.guild.id, c["role_id"], c["president_id"], competition, season, sign * points, reason, int(time.time())))
+    total = next((r["pts"] for r in standings(i.guild.id, competition, season) if r["role_id"] == c["role_id"]), 0)
+    verb, prep = ("➖ Removed", "from") if sign < 0 else ("➕ Added", "to")
+    msg = f"{verb} **{points}** pts {prep} {club.mention} in **{COMPS[competition]['label']}** (Season {season}). New total: **{total}**."
+    if reason:
+        msg += f"\nReason: {reason}"
+    uid = c["president_id"]
+    if uid:
+        old, new = before.get(uid, (None,))[0], all_ratings(i.guild.id).get(uid, (None,))[0]
+        if old is not None and old != new:
+            msg += f"\nRating: <@{uid}> {old} → {new}"
+    await i.response.send_message(msg, ephemeral=True)
+
+
+@tree.command(name="removepoints", description="(Admin) Remove points from a club (penalty / correction)")
+@app_commands.describe(club="The club's role", points="How many points to remove", competition="League, UCL or NL (default League)",
+                       reason="Optional reason")
+@app_commands.choices(competition=COMP_CHOICES)
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+async def removepoints(i: discord.Interaction, club: discord.Role, points: app_commands.Range[int, 1, 1000],
+                       competition: str = "league", reason: str = None):
+    await adjust_points(i, club, points, competition, reason, -1)
+
+
+@tree.command(name="addpoints", description="(Admin) Give points back to a club (undo /removepoints)")
+@app_commands.describe(club="The club's role", points="How many points to add", competition="League, UCL or NL (default League)",
+                       reason="Optional reason")
+@app_commands.choices(competition=COMP_CHOICES)
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+async def addpoints(i: discord.Interaction, club: discord.Role, points: app_commands.Range[int, 1, 1000],
+                    competition: str = "league", reason: str = None):
+    await adjust_points(i, club, points, competition, reason, 1)
+
+
+# ───────────── TROPHIES ─────────────
+@tree.command(name="addtrophy", description="(Admin) Record a trophy for a player (counts for Ballon d'Or and rating)")
+@app_commands.describe(player="Who won it", kind="Trophy type (sets default points)", name="Custom trophy name",
+                       points="Override Ballon d'Or points", season="Season it was won (default: current)")
+@app_commands.choices(kind=TROPHY_CHOICES)
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+async def addtrophy(i: discord.Interaction, player: discord.Member, kind: str = "league", name: str = None,
+                    points: app_commands.Range[int, 1, 200] = None, season: app_commands.Range[int, 1, 999] = None):
+    if not is_admin(i):
+        return await deny(i)
+    await i.response.defer(ephemeral=True)
+    label, default_pts = TROPHY_PRESETS[kind]
+    label, points, season = name or label, points or default_pts, season or get_season(i.guild.id)
+    before = rating_of(i.guild.id, player.id)
+    tid = ex("INSERT INTO trophies(guild_id,user_id,season,name,points,created_at) VALUES(?,?,?,?,?,?)",
+             (i.guild.id, player.id, season, label, points, int(time.time()))).lastrowid
+    after = rating_of(i.guild.id, player.id)
+    emb = discord.Embed(title=f"🏆 {label} • Season {season}",
+                        description=f"{player.mention} · {club_code_of(i.guild.id, player.id)}\n**+{points}** Ballon d'Or pts",
+                        color=0xF1C40F)
+    emb.set_footer(text=f"{LEAGUE_NAME} ENGINE")
+    line = await post_to(i, TROPHY_CHANNEL, "Trophy", embed=emb)
+    await i.followup.send(f"{line}\nTrophy id `{tid}` (remove it with `/removetrophy`). Rating: {before} → {after}", ephemeral=True)
+
+
+@tree.command(name="trophies", description="List recorded trophies (with ids)")
+@app_commands.describe(player="Only this player", season="Only this season")
+@app_commands.guild_only()
+async def trophies_cmd(i: discord.Interaction, player: discord.Member = None, season: app_commands.Range[int, 1, 999] = None):
+    sql, args = "SELECT * FROM trophies WHERE guild_id=?", [i.guild.id]
+    if player:
+        sql, args = sql + " AND user_id=?", args + [player.id]
+    if season:
+        sql, args = sql + " AND season=?", args + [season]
+    rows = q(sql + " ORDER BY season DESC, id DESC LIMIT 25", args)
+    text = "\n".join(f"`{r['id']}` S{r['season']} • **{r['name']}** • <@{r['user_id']}> • +{r['points']}" for r in rows)
+    await i.response.send_message(text or "No trophies recorded.", ephemeral=True)
+
+
+@tree.command(name="removetrophy", description="(Admin) Delete a recorded trophy by id (see /trophies)")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+async def removetrophy(i: discord.Interaction, trophy_id: int):
+    if not is_admin(i):
+        return await deny(i)
+    t = q1("SELECT * FROM trophies WHERE id=? AND guild_id=?", (trophy_id, i.guild.id))
+    if not t:
+        return await i.response.send_message("No trophy with that id.", ephemeral=True)
+    ex("DELETE FROM trophies WHERE id=?", (trophy_id,))
+    await i.response.send_message(f"🗑️ Removed **{t['name']}** (S{t['season']}) from <@{t['user_id']}>.", ephemeral=True)
+
+
+# ───────────── RATINGS / BALLON D'OR / PLAYER CARD ─────────────
+@tree.command(name="ballondor", description="Show the Ballon d'Or top 10")
+@app_commands.describe(season="Season (default: current)")
+@app_commands.guild_only()
+async def ballondor(i: discord.Interaction, season: app_commands.Range[int, 1, 999] = None):
+    await i.response.send_message(embed=ballon_embed(i.guild.id, season or get_season(i.guild.id)))
+
+
+@tree.command(name="ratings", description="Show every player's overall rating")
+@app_commands.guild_only()
+async def ratings_cmd(i: discord.Interaction):
+    data = all_ratings(i.guild.id)
+    if not data:
+        return await i.response.send_message("No players yet. Register clubs with /addclub.", ephemeral=True)
+    rows = sorted(data.items(), key=lambda kv: (kv[1][0], kv[1][1]))
+    chunks, cur = [], ""
+    for uid, (ovr, code) in rows:
+        line = f"<@{uid}> · **{ovr} OVR** · {code}\n"
+        if len(cur) + len(line) > 3900:
+            chunks.append(cur)
+            cur = ""
+        cur += line
+    chunks.append(cur)
+    embeds = [discord.Embed(description=c, color=0x3498DB) for c in chunks[:10]]
+    embeds[0].title = f"{LEAGUE_NAME} ENGINE PLAYER RATINGS"
+    embeds[0].set_author(name=f"{len(rows)} eligible players · Lowest to highest")
+    await i.response.send_message(embeds=embeds)
+
+
+@tree.command(name="setrating", description="(Admin) Set a player's overall rating (to import current ratings)")
+@app_commands.describe(player="The player", ovr="Rating from 75 to 98")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+async def setrating(i: discord.Interaction, player: discord.Member, ovr: app_commands.Range[int, 75, 98]):
+    if not is_admin(i):
+        return await deny(i)
+    base = ovr - rating_gain(player_stats(i.guild.id).get(player.id))
+    ex("INSERT OR REPLACE INTO ratings VALUES(?,?,?)", (i.guild.id, player.id, base))
+    await i.response.send_message(f"✅ {player.mention} is now **{rating_of(i.guild.id, player.id)} OVR**.", ephemeral=True)
+
+
+@tree.command(name="playercard", description="Show a player's card")
+@app_commands.describe(player="Whose card (default: you)")
+@app_commands.guild_only()
+async def playercard(i: discord.Interaction, player: discord.Member = None):
+    player = player or i.user
+    await i.response.defer()
+    gid, season = i.guild.id, get_season(i.guild.id)
+    ovr = rating_of(gid, player.id)
+    mine = player_stats(gid, season).get(player.id, {"league": 0, "tourn": 0, "so": 0})
+    career = player_stats(gid).get(player.id, {"trophies": 0})
+    rank = next((n for n, r in enumerate(ballon_rows(gid, season), 1) if r["uid"] == player.id), None)
+    file, _ = await make_card_file(
+        i.guild, player.id, club_code_of(gid, player.id), ovr,
+        subtitle=f"Ballon d'Or #{rank}" if rank else f"{LEAGUE_NAME} Season {season}",
+        stats=[("Points", mine["league"] + mine["tourn"]), ("Spot-ons", mine["so"]), ("Trophies", career["trophies"])])
+    emb = discord.Embed(color=0x3498DB)
+    emb.set_image(url="attachment://card.png")
+    await i.followup.send(embed=emb, file=file)
 
 
 # ───────────── AUTO-POST PREDICTIONS AT DEADLINE ─────────────
