@@ -1,4 +1,4 @@
-import asyncio, json, logging, math, os, re, sqlite3, time
+import asyncio, functools, json, logging, math, os, re, sqlite3, time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -318,8 +318,9 @@ async def make_card_file(guild, uid, club_code, ovr, **card_kw):
             avatar = await member.display_avatar.replace(size=256, static_format="png").read()
         except discord.HTTPException:
             pass
-    buf = await asyncio.to_thread(cards.render_card, name or "Player", club_code, ovr, avatar,
-                                  league=LEAGUE_NAME, **card_kw)
+    render = functools.partial(cards.render_card, name or "Player", club_code, ovr, avatar,
+                               league=LEAGUE_NAME, **card_kw)
+    buf = await asyncio.get_running_loop().run_in_executor(None, render)
     return discord.File(buf, filename="card.png"), name
 
 async def post_to(i, name, label, **kwargs):
