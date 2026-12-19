@@ -16,6 +16,8 @@ TZ = ZoneInfo(os.getenv("TIMEZONE", "UTC"))
 DB_PATH = os.getenv("DB_PATH", "data/bot.db")
 LEAGUE_NAME = os.getenv("LEAGUE_NAME", "APL")
 DEADLINE_MIN = int(os.getenv("DEADLINE_MINUTES", "60"))
+CURRENCY = os.getenv("CURRENCY", f"{LEAGUE_NAME} $")
+CASH_PER_POINT = int(os.getenv("CASH_PER_POINT", "1000"))   # paid to a club for every point it scores in a matchday
 
 PTS_OUTCOME, PTS_DRAW, PTS_SPOT_ON = 2, 3, 5
 
@@ -82,6 +84,11 @@ CREATE TABLE IF NOT EXISTS motm(
 CREATE TABLE IF NOT EXISTS season_history(
   guild_id INTEGER NOT NULL, season INTEGER NOT NULL, ended_at INTEGER NOT NULL, summary TEXT NOT NULL,
   PRIMARY KEY(guild_id, season));
+CREATE TABLE IF NOT EXISTS transactions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, role_id INTEGER NOT NULL,
+  amount INTEGER NOT NULL, kind TEXT NOT NULL, other_role_id INTEGER, matchday_id INTEGER,
+  note TEXT, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_tx_role ON transactions(role_id);
 """)
 try:
     con.execute("ALTER TABLE clubs ADD COLUMN president_id INTEGER")
@@ -233,6 +240,55 @@ def table_text(comp, season, table, matchday=None, final=False):
         sub = f"*{' '.join(parts)} · Season {season}*"
         foot = f"⚽ *{LEAGUE_NAME} ENGINE • OFFICIAL STANDINGS*"
     return "\n".join([head, sub, sep, *(rows or ["No clubs yet."]), sep, foot])
+
+
+# ───────────── ECONOMY (club balances) ─────────────
+# Balances are never stored directly: a club's balance is the sum of its ledger rows in `transactions`.
+def money(n):
+    return f"{n:,} {CURRENCY}"
+
+def balance_of(role_id):
+    return q1("SELECT COALESCE(SUM(amount), 0) b FROM transactions WHERE role_id=?", (role_id,))["b"]
+
+def add_tx(guild_id, role_id, amount, kind, other=None, matchday_id=None, note=None):
+    ex("""INSERT INTO transactions(guild_id,role_id,amount,kind,other_role_id,matchday_id,note,created_at)
+          VALUES(?,?,?,?,?,?,?,?)""", (guild_id, role_id, amount, kind, other, matchday_id, note, int(time.time())))
+
+def transfer(guild_id, src, dst, amount, note=None):
+    """Move money between two clubs; both ledger rows are saved together or not at all."""
+    now = int(time.time())
+    sql = """INSERT INTO transactions(guild_id,role_id,amount,kind,other_role_id,note,created_at)
+             VALUES(?,?,?,?,?,?,?)"""
+    con.execute(sql, (guild_id, src, -amount, "pay_out", dst, note, now))
+    con.execute(sql, (guild_id, dst, amount, "pay_in", src, note, now))
+    con.commit()
+
+def pay_matchday_income(guild_id, md, label, scores):
+    """Pay every club CASH_PER_POINT for each point it scored. Safe to run twice for the same matchday."""
+    ex("DELETE FROM transactions WHERE kind='matchday' AND matchday_id=?", (md["id"],))
+    total = 0
+    for role_id, (pts, _so) in scores.items():
+        if pts > 0:
+            amt = pts * CASH_PER_POINT
+            add_tx(guild_id, role_id, amt, "matchday", matchday_id=md["id"], note=f"{label} MD{md['number']} · {pts} pts")
+            total += amt
+    return total
+
+def registered_club(guild_id, role_id):
+    return q1("SELECT * FROM clubs WHERE role_id=? AND guild_id=?", (role_id, guild_id))
+
+def tx_line(t):
+    sign = f"{t['amount']:+,}"
+    note = f" — {t['note']}" if t["note"] else ""
+    if t["kind"] == "matchday":
+        body = f"📈 **{sign}** · {t['note'] or 'matchday income'}"
+    elif t["kind"] == "pay_out":
+        body = f"💸 **{sign}** · paid <@&{t['other_role_id']}>{note}"
+    elif t["kind"] == "pay_in":
+        body = f"💰 **{sign}** · from <@&{t['other_role_id']}>{note}"
+    else:
+        body = f"🛠️ **{sign}** · {t['note'] or 'admin adjustment'}"
+    return f"{body} · <t:{t['created_at']}:R>"
 
 
 # ───────────── PLAYER STATS, RATINGS, BALLON D'OR ─────────────
@@ -641,6 +697,7 @@ class ResultsModal(discord.ui.Modal):
             ex("INSERT OR REPLACE INTO matchday_scores(matchday_id,role_id,points,so,user_id) VALUES(?,?,?,?,?)",
                (md["id"], c["role_id"], pts, so, c["president_id"]))
         ex("UPDATE matchdays SET status='done' WHERE id=?", (md["id"],))
+        paid = pay_matchday_income(guild.id, md, info["label"], scores)
         ratings_after = all_ratings(guild.id)
         table = standings(guild.id, comp, season)
 
@@ -665,6 +722,7 @@ class ResultsModal(discord.ui.Modal):
         notes.append(await post_to(i, TABLE_CHANNELS[comp], "League table",
                                    content=table_text(comp, season, table, md["number"]),
                                    allowed_mentions=discord.AllowedMentions.none()))
+        notes.append(f"💰 Matchday income paid: {money(CASH_PER_POINT)} per point ({money(paid)} in total)")
 
         # 3) man of the match
         motm = pick_motm(clubs, scores, table)
@@ -945,6 +1003,99 @@ async def removepoints(i: discord.Interaction, club: discord.Role, points: app_c
 async def addpoints(i: discord.Interaction, club: discord.Role, points: app_commands.Range[int, 1, 1000],
                     competition: str = "league", reason: str = None):
     await adjust_points(i, club, points, competition, reason, 1)
+
+
+# ───────────── ECONOMY COMMANDS ─────────────
+@tree.command(name="payclub", description="Pay another club from your club's balance (club president only)")
+@app_commands.describe(club="The club you want to pay", amount="How much to send", note="Optional message")
+@app_commands.guild_only()
+async def payclub(i: discord.Interaction, club: discord.Role, amount: app_commands.Range[int, 1, 1_000_000_000],
+                  note: app_commands.Range[str, 1, 100] = None):
+    mine = member_club(i.user)
+    if not mine:
+        return await i.response.send_message("You don't have a club role. Ask an admin.", ephemeral=True)
+    if mine["president_id"] != i.user.id:
+        return await i.response.send_message("🚫 Only your club president can send payments.", ephemeral=True)
+    target = registered_club(i.guild.id, club.id)
+    if not target:
+        return await i.response.send_message("That role isn't a registered club.", ephemeral=True)
+    if target["role_id"] == mine["role_id"]:
+        return await i.response.send_message("You can't pay your own club.", ephemeral=True)
+    have = balance_of(mine["role_id"])
+    if amount > have:
+        return await i.response.send_message(f"❌ Not enough funds. Your club has **{money(have)}**.", ephemeral=True)
+    transfer(i.guild.id, mine["role_id"], target["role_id"], amount, note)
+    msg = f"💸 <@&{mine['role_id']}> paid <@&{target['role_id']}> **{money(amount)}**"
+    if note:
+        msg += f"\n📝 {note}"
+    pres = target["president_id"]
+    if pres:
+        msg += f"\ncc <@{pres}>"
+    mentions = discord.AllowedMentions(roles=False, users=[discord.Object(id=pres)] if pres else False)
+    await i.response.send_message(msg, allowed_mentions=mentions)
+    await i.followup.send(f"Your club's new balance: **{money(balance_of(mine['role_id']))}**", ephemeral=True)
+
+
+@tree.command(name="checkbalance", description="Check a club's balance (default: your own club)")
+@app_commands.describe(club="Which club (default: your own)")
+@app_commands.guild_only()
+async def checkbalance(i: discord.Interaction, club: discord.Role = None):
+    c = registered_club(i.guild.id, club.id) if club else member_club(i.user)
+    if not c:
+        return await i.response.send_message(
+            "That role isn't a registered club." if club else "You don't have a club role. Pick a club with the `club` option.",
+            ephemeral=True)
+    recent = q("SELECT * FROM transactions WHERE role_id=? ORDER BY id DESC LIMIT 5", (c["role_id"],))
+    emb = discord.Embed(title=f"💰 {c['code']} • Club balance", description=f"**{money(balance_of(c['role_id']))}**",
+                        color=0xF1C40F)
+    emb.add_field(name="Recent activity", value="\n".join(tx_line(t) for t in recent) or "*No activity yet.*", inline=False)
+    emb.set_footer(text=f"{money(CASH_PER_POINT)} earned per point, every matchday • {LEAGUE_NAME} ENGINE")
+    await i.response.send_message(embed=emb, ephemeral=True)
+
+
+@tree.command(name="balances", description="Show every club's balance, richest first")
+@app_commands.guild_only()
+async def balances_cmd(i: discord.Interaction):
+    rows = q("""SELECT c.role_id, COALESCE(SUM(t.amount), 0) bal FROM clubs c
+                LEFT JOIN transactions t ON t.role_id = c.role_id
+                WHERE c.guild_id=? GROUP BY c.role_id ORDER BY bal DESC, c.code""", (i.guild.id,))
+    lines = [f"{rank_icon(n)} <@&{r['role_id']}> — {money(r['bal'])}" for n, r in enumerate(rows, 1)]
+    sep = "─" * 20
+    text = "\n".join([f"💰 **{LEAGUE_NAME} CLUB BALANCES**", sep, *(lines or ["No clubs yet."]), sep,
+                      f"⚽ *{LEAGUE_NAME} ENGINE • {money(CASH_PER_POINT)} per point*"])
+    await i.response.send_message(text, allowed_mentions=discord.AllowedMentions.none())
+
+
+async def adjust_money(i, club, amount, reason, sign):
+    if not is_admin(i):
+        return await deny(i)
+    c = registered_club(i.guild.id, club.id)
+    if not c:
+        return await i.response.send_message("That role isn't a registered club. Use /addclub.", ephemeral=True)
+    add_tx(i.guild.id, c["role_id"], sign * amount, "admin", note=reason)
+    verb, prep = ("➖ Removed", "from") if sign < 0 else ("➕ Added", "to")
+    msg = f"{verb} **{money(amount)}** {prep} {club.mention}. New balance: **{money(balance_of(c['role_id']))}**."
+    if reason:
+        msg += f"\nReason: {reason}"
+    await i.response.send_message(msg, ephemeral=True)
+
+
+@tree.command(name="addmoney", description="(Admin) Give a club money")
+@app_commands.describe(club="The club's role", amount="How much to add", reason="Optional reason")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+async def addmoney(i: discord.Interaction, club: discord.Role, amount: app_commands.Range[int, 1, 1_000_000_000],
+                   reason: str = None):
+    await adjust_money(i, club, amount, reason, 1)
+
+
+@tree.command(name="removemoney", description="(Admin) Take money from a club (fine / correction)")
+@app_commands.describe(club="The club's role", amount="How much to remove", reason="Optional reason")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+async def removemoney(i: discord.Interaction, club: discord.Role, amount: app_commands.Range[int, 1, 1_000_000_000],
+                      reason: str = None):
+    await adjust_money(i, club, amount, reason, -1)
 
 
 # ───────────── TROPHIES ─────────────
