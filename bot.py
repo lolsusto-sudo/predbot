@@ -89,6 +89,8 @@ CREATE TABLE IF NOT EXISTS transactions(
   amount INTEGER NOT NULL, kind TEXT NOT NULL, other_role_id INTEGER, matchday_id INTEGER,
   note TEXT, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_tx_role ON transactions(role_id);
+CREATE TABLE IF NOT EXISTS club_ratings(
+  guild_id INTEGER NOT NULL, role_id INTEGER NOT NULL, base REAL NOT NULL, PRIMARY KEY(guild_id, role_id));
 """)
 try:
     con.execute("ALTER TABLE clubs ADD COLUMN president_id INTEGER")
@@ -96,6 +98,10 @@ except sqlite3.OperationalError:
     pass
 try:
     con.execute("ALTER TABLE matchday_scores ADD COLUMN user_id INTEGER")
+except sqlite3.OperationalError:
+    pass
+try:
+    con.execute("ALTER TABLE trophies ADD COLUMN role_id INTEGER")
 except sqlite3.OperationalError:
     pass
 # Old rows: credit them to whoever is president of that club now.
@@ -338,20 +344,57 @@ def rating_gain(s):
 def rating_value(base, s):
     return int(max(RATING_MIN, min(RATING_MAX, round(base + rating_gain(s)))))
 
-def rating_of(guild_id, uid, stats=None):
-    stats = stats if stats is not None else player_stats(guild_id)
-    b = q1("SELECT base FROM ratings WHERE guild_id=? AND user_id=?", (guild_id, uid))
-    return rating_value(b["base"] if b else RATING_MIN, stats.get(uid))
+def club_stats_all(guild_id, season=None):
+    """Totals per CLUB (role id): league/tournament points, spot-ons, trophy points. season=None -> all time."""
+    stats = {}
 
-def all_ratings(guild_id):
-    """{user_id: (ovr, club_code)} for every current club president."""
-    stats = player_stats(guild_id)
-    bases = {r["user_id"]: r["base"] for r in q("SELECT user_id, base FROM ratings WHERE guild_id=?", (guild_id,))}
-    out = {}
-    for c in q("SELECT * FROM clubs WHERE guild_id=? AND president_id IS NOT NULL", (guild_id,)):
-        uid = c["president_id"]
-        out[uid] = (rating_value(bases.get(uid, RATING_MIN), stats.get(uid)), c["code"])
-    return out
+    def row(rid):
+        return stats.setdefault(rid, {"league": 0, "tourn": 0, "so": 0, "trophy": 0, "trophies": 0})
+
+    args = (guild_id,) + ((season,) if season is not None else ())
+    for r in q("""SELECT ms.role_id rid, d.competition comp, SUM(ms.points) pts, SUM(ms.so) so
+                  FROM matchday_scores ms JOIN matchdays d ON d.id = ms.matchday_id
+                  WHERE d.guild_id=?""" + (" AND d.season=?" if season is not None else "")
+               + " GROUP BY ms.role_id, d.competition", args):
+        s_ = row(r["rid"])
+        s_["league" if r["comp"] == "league" else "tourn"] += r["pts"]
+        s_["so"] += r["so"]
+    for r in q("""SELECT role_id rid, competition comp, SUM(points) pts FROM adjustments WHERE guild_id=?"""
+               + (" AND season=?" if season is not None else "") + " GROUP BY role_id, competition", args):
+        row(r["rid"])["league" if r["comp"] == "league" else "tourn"] += r["pts"]
+    # a trophy counts for the club the player was in; old trophies fall back to the club they are president of
+    for r in q("""SELECT COALESCE(t.role_id, (SELECT c.role_id FROM clubs c
+                                              WHERE c.guild_id=t.guild_id AND c.president_id=t.user_id LIMIT 1)) rid,
+                         SUM(t.points) pts, COUNT(*) n
+                  FROM trophies t WHERE t.guild_id=?""" + (" AND t.season=?" if season is not None else "")
+               + " GROUP BY rid", args):
+        if r["rid"] is not None:
+            s_ = row(r["rid"])
+            s_["trophy"] += r["pts"]
+            s_["trophies"] += r["n"]
+    return stats
+
+
+def club_base(guild_id, role_id):
+    r = q1("SELECT base FROM club_ratings WHERE guild_id=? AND role_id=?", (guild_id, role_id))
+    if r:
+        return r["base"]
+    c = q1("SELECT president_id FROM clubs WHERE role_id=?", (role_id,))
+    if c and c["president_id"]:   # old per-player rating of the president becomes the club's starting point
+        b = q1("SELECT base FROM ratings WHERE guild_id=? AND user_id=?", (guild_id, c["president_id"]))
+        if b:
+            return b["base"]
+    return RATING_MIN
+
+def club_rating(guild_id, role_id, stats=None):
+    stats = stats if stats is not None else club_stats_all(guild_id)
+    return rating_value(club_base(guild_id, role_id), stats.get(role_id))
+
+def all_club_ratings(guild_id):
+    """{role_id: (ovr, club_code)}. Everyone in a club shares that club's overall."""
+    stats = club_stats_all(guild_id)
+    return {c["role_id"]: (rating_value(club_base(guild_id, c["role_id"]), stats.get(c["role_id"])), c["code"])
+            for c in q("SELECT * FROM clubs WHERE guild_id=?", (guild_id,))}
 
 
 def ballon_rows(guild_id, season):
@@ -372,17 +415,18 @@ def ballon_embed(guild_id, season, final=False):
     return emb
 
 
-def pick_motm(clubs, scores, table):
-    """One winner per matchday: most points, then spot-ons, then season points, then club code."""
+def pick_motm(players, clubs_by_role, table):
+    """One winner per matchday: the single person whose lock-ins scored the most points.
+    Ties: more spot-ons, then their club's season points, then club code, then user id."""
     season_pts = {r["role_id"]: r["pts"] for r in table}
     best = None
-    for c in clubs:
-        pts, so = scores.get(c["role_id"], (0, 0))
-        if not c["president_id"] or pts <= 0:
+    for uid, p in players.items():
+        if p["pts"] <= 0:
             continue
-        key = (-pts, -so, -season_pts.get(c["role_id"], 0), c["code"])
+        club = clubs_by_role[p["role_id"]]
+        key = (-p["pts"], -p["so"], -season_pts.get(p["role_id"], 0), club["code"], uid)
         if best is None or key < best[0]:
-            best = (key, pts, so, c)
+            best = (key, uid, p["pts"], p["so"], club)
     return best[1:] if best else None
 
 
@@ -420,8 +464,8 @@ async def post_to(i, name, label, **kwargs):
         return f"❌ {label}: couldn't post in {target.mention} (Discord error {e.status})"
     return f"✅ {label} → {ch.mention}" if ch else f"⚠️ {label}: channel `{name}` not found, posted here instead"
 
-async def post_motm(i, comp, md, club, pts, so, ovr):
-    uid, info = club["president_id"], COMPS[comp]
+async def post_motm(i, comp, md, club, uid, pts, so, ovr):
+    info = COMPS[comp]
     file, name = await make_card_file(i.guild, uid, club["code"], ovr, motm=True)
     who = name or f"<@{uid}>"
     tag = "" if comp == "league" else f"{info['label'].upper()} "
@@ -466,7 +510,7 @@ async def on_app_error(i: discord.Interaction, error):
         await i.response.send_message(msg, ephemeral=True)
 
 
-# ───────────── LOCK IN (president only) ─────────────
+# ───────────── LOCK IN (any club member) ─────────────
 class LockinModal(discord.ui.Modal):
     def __init__(self, comp, club, md, matches, existing):
         super().__init__(title=f"Lock in • {COMPS[comp]['label']} MD{md['number']}"[:45])
@@ -517,9 +561,6 @@ async def lockin_flow(i: discord.Interaction, comp: str):
     club = member_club(i.user)
     if not club:
         return await i.response.send_message("You don't have a club role. Ask an admin.", ephemeral=True)
-    if club["president_id"] != i.user.id:
-        who = f"<@{club['president_id']}>" if club["president_id"] else "nobody (ask an admin to set one)"
-        return await i.response.send_message(f"🚫 Only your club president can lock in. President: {who}", ephemeral=True)
     md = open_matchday(i.guild.id, comp)
     if not md:
         return await i.response.send_message(f"No open {COMPS[comp]['label']} matchday right now.", ephemeral=True)
@@ -533,15 +574,15 @@ async def lockin_flow(i: discord.Interaction, comp: str):
     await i.response.send_modal(LockinModal(comp, club, md, matches, existing))
 
 
-@tree.command(name="lockin", description="Lock in your league predictions (club president only)")
+@tree.command(name="lockin", description="Lock in your league predictions (any club member)")
 async def lockin(i: discord.Interaction):
     await lockin_flow(i, "league")
 
-@tree.command(name="lockin-ucl", description="Lock in your Champions League predictions (club president only)")
+@tree.command(name="lockin-ucl", description="Lock in your Champions League predictions (any club member)")
 async def lockin_ucl(i: discord.Interaction):
     await lockin_flow(i, "ucl")
 
-@tree.command(name="lockin-nl", description="Lock in your Nations League predictions (club president only)")
+@tree.command(name="lockin-nl", description="Lock in your Nations League predictions (any club member)")
 async def lockin_nl(i: discord.Interaction):
     await lockin_flow(i, "nl")
 
@@ -569,7 +610,8 @@ async def viewlockin(i: discord.Interaction):
         for m in matches:
             p = preds.get(m["id"])
             tag = "🔒" if deadline_of(m) <= time.time() else "⏳"
-            lines.append(f"{tag} **{m['home']} vs {m['away']}**\n└ {fmt_pred(p) if p else '*not locked in*'} · closes <t:{deadline_of(m)}:R>")
+            what = f"{fmt_pred(p)} · by <@{p['user_id']}>" if p else "*not locked in*"
+            lines.append(f"{tag} **{m['home']} vs {m['away']}**\n└ {what} · closes <t:{deadline_of(m)}:R>")
         emb.add_field(name=f"{info['emoji']} {info['label']} • Matchday {md['number']}", value="\n".join(lines), inline=False)
         shown = True
     if not shown:
@@ -635,7 +677,7 @@ class SendMatchdayModal(discord.ui.Modal):
         emb = discord.Embed(title=f"{info['emoji']} {info['title']} • MATCHDAY {num}",
                             description="\n\n".join(lines), color=info["color"])
         emb.add_field(name="How to play",
-                      value=f"Club **presidents** use {info['cmd']} to lock in **two** scorelines per match (same outcome).\n"
+                      value=f"Anyone in a club can use {info['cmd']} to lock in **two** scorelines per match for their club (same outcome).\n"
                             f"Predictions close **{DEADLINE_MIN} min before kickoff**. Check yours with `/viewlockin`.",
                       inline=False)
         emb.set_footer(text=f"{LEAGUE_NAME} ENGINE • Season {season}")
@@ -680,25 +722,28 @@ class ResultsModal(discord.ui.Modal):
 
         guild, md, comp = i.guild, self.md, self.comp
         info, season = COMPS[comp], self.md["season"]
-        ratings_before = all_ratings(guild.id)
+        ratings_before = all_club_ratings(guild.id)
         for m, (h, a) in results:
             ex("UPDATE matches SET home_goals=?, away_goals=? WHERE id=?", (h, a, m["id"]))
 
         clubs = q("SELECT * FROM clubs WHERE guild_id=?", (guild.id,))
-        scores = {}
+        scores, players = {}, {}
         for c in clubs:
             pts = so = 0
             for m, actual in results:
                 p = q1("SELECT * FROM predictions WHERE match_id=? AND role_id=?", (m["id"], c["role_id"]))
                 if p:
-                    sp, s = score_match((p["p1h"], p["p1a"]), (p["p2h"], p["p2a"]), actual)
-                    pts, so = pts + sp, so + s
+                    sp, s_ = score_match((p["p1h"], p["p1a"]), (p["p2h"], p["p2a"]), actual)
+                    pts, so = pts + sp, so + s_
+                    me = players.setdefault(p["user_id"], {"pts": 0, "so": 0, "role_id": c["role_id"]})
+                    me["pts"] += sp
+                    me["so"] += s_
             scores[c["role_id"]] = (pts, so)
             ex("INSERT OR REPLACE INTO matchday_scores(matchday_id,role_id,points,so,user_id) VALUES(?,?,?,?,?)",
                (md["id"], c["role_id"], pts, so, c["president_id"]))
         ex("UPDATE matchdays SET status='done' WHERE id=?", (md["id"],))
         paid = pay_matchday_income(guild.id, md, info["label"], scores)
-        ratings_after = all_ratings(guild.id)
+        ratings_after = all_club_ratings(guild.id)
         table = standings(guild.id, comp, season)
 
         # 1) matchday results (its own message, results channel)
@@ -725,22 +770,22 @@ class ResultsModal(discord.ui.Modal):
         notes.append(f"💰 Matchday income paid: {money(CASH_PER_POINT)} per point ({money(paid)} in total)")
 
         # 3) man of the match
-        motm = pick_motm(clubs, scores, table)
+        motm = pick_motm(players, {c["role_id"]: c for c in clubs}, table)
         if motm:
-            pts, so, club = motm
-            ex("INSERT OR REPLACE INTO motm VALUES(?,?,?,?,?)", (md["id"], club["president_id"], club["role_id"], pts, so))
-            ovr = ratings_after.get(club["president_id"], (RATING_MIN, club["code"]))[0]
+            uid, pts, so, club = motm
+            ex("INSERT OR REPLACE INTO motm VALUES(?,?,?,?,?)", (md["id"], uid, club["role_id"], pts, so))
+            ovr = ratings_after.get(club["role_id"], (RATING_MIN, club["code"]))[0]
             try:
-                notes.append(await post_motm(i, comp, md, club, pts, so, ovr))
+                notes.append(await post_motm(i, comp, md, club, uid, pts, so, ovr))
             except Exception:
                 log.exception("MOTM card failed")
                 notes.append("❌ Man of the Match: card failed (see bot log)")
 
         # 4) rating changes
-        ups = [(new[0], uid, ratings_before.get(uid, (RATING_MIN, new[1]))[0], new[1])
-               for uid, new in ratings_after.items() if new[0] > ratings_before.get(uid, (RATING_MIN, new[1]))[0]]
+        ups = [(new[0], rid, ratings_before.get(rid, (RATING_MIN, new[1]))[0], new[1])
+               for rid, new in ratings_after.items() if new[0] > ratings_before.get(rid, (RATING_MIN, new[1]))[0]]
         if ups:
-            lines = [f"📈 <@{uid}> **{old} → {new}** · {code}" for new, uid, old, code in sorted(ups, reverse=True)]
+            lines = [f"📈 <@&{rid}> **{old} → {new}** · {code}" for new, rid, old, code in sorted(ups, reverse=True)]
             up_emb = discord.Embed(title=f"{LEAGUE_NAME} ENGINE • RATING UPDATES • {info['label']} MD{md['number']}",
                                    description="\n".join(lines)[:4096], color=0x2ECC71)
             notes.append(await post_to(i, RATINGS_CHANNEL, "Rating updates", embed=up_emb))
@@ -966,7 +1011,7 @@ async def adjust_points(i, club, points, competition, reason, sign):
     if not c:
         return await i.response.send_message("That role isn't a registered club. Use /addclub.", ephemeral=True)
     season = get_season(i.guild.id)
-    before = all_ratings(i.guild.id)
+    before = club_rating(i.guild.id, c["role_id"])
     ex("""INSERT INTO adjustments(guild_id,role_id,user_id,competition,season,points,reason,created_at)
           VALUES(?,?,?,?,?,?,?,?)""",
        (i.guild.id, c["role_id"], c["president_id"], competition, season, sign * points, reason, int(time.time())))
@@ -975,11 +1020,9 @@ async def adjust_points(i, club, points, competition, reason, sign):
     msg = f"{verb} **{points}** pts {prep} {club.mention} in **{COMPS[competition]['label']}** (Season {season}). New total: **{total}**."
     if reason:
         msg += f"\nReason: {reason}"
-    uid = c["president_id"]
-    if uid:
-        old, new = before.get(uid, (None,))[0], all_ratings(i.guild.id).get(uid, (None,))[0]
-        if old is not None and old != new:
-            msg += f"\nRating: <@{uid}> {old} → {new}"
+    after = club_rating(i.guild.id, c["role_id"])
+    if before != after:
+        msg += f"\nClub rating: {club.mention} {before} → {after}"
     await i.response.send_message(msg, ephemeral=True)
 
 
@@ -1112,16 +1155,19 @@ async def addtrophy(i: discord.Interaction, player: discord.Member, kind: str = 
     await i.response.defer(ephemeral=True)
     label, default_pts = TROPHY_PRESETS[kind]
     label, points, season = name or label, points or default_pts, season or get_season(i.guild.id)
-    before = rating_of(i.guild.id, player.id)
-    tid = ex("INSERT INTO trophies(guild_id,user_id,season,name,points,created_at) VALUES(?,?,?,?,?,?)",
-             (i.guild.id, player.id, season, label, points, int(time.time()))).lastrowid
-    after = rating_of(i.guild.id, player.id)
+    pc = member_club(player)
+    rid = pc["role_id"] if pc else None
+    before = club_rating(i.guild.id, rid) if rid else None
+    tid = ex("INSERT INTO trophies(guild_id,user_id,season,name,points,created_at,role_id) VALUES(?,?,?,?,?,?,?)",
+             (i.guild.id, player.id, season, label, points, int(time.time()), rid)).lastrowid
+    after = club_rating(i.guild.id, rid) if rid else None
     emb = discord.Embed(title=f"🏆 {label} • Season {season}",
-                        description=f"{player.mention} · {club_code_of(i.guild.id, player.id)}\n**+{points}** Ballon d'Or pts",
+                        description=f"{player.mention} · {pc['code'] if pc else club_code_of(i.guild.id, player.id)}\n**+{points}** Ballon d'Or pts",
                         color=0xF1C40F)
     emb.set_footer(text=f"{LEAGUE_NAME} ENGINE")
     line = await post_to(i, TROPHY_CHANNEL, "Trophy", embed=emb)
-    await i.followup.send(f"{line}\nTrophy id `{tid}` (remove it with `/removetrophy`). Rating: {before} → {after}", ephemeral=True)
+    rating_note = f"Club rating: {before} → {after}" if rid else "That player has no club role, so no club rating changed."
+    await i.followup.send(f"{line}\nTrophy id `{tid}` (remove it with `/removetrophy`). {rating_note}", ephemeral=True)
 
 
 @tree.command(name="trophies", description="List recorded trophies (with ids)")
@@ -1159,54 +1205,70 @@ async def ballondor(i: discord.Interaction, season: app_commands.Range[int, 1, 9
     await i.response.send_message(embed=ballon_embed(i.guild.id, season or get_season(i.guild.id)))
 
 
-@tree.command(name="ratings", description="Show every player's overall rating")
+@tree.command(name="ratings", description="Show every club's overall rating (everyone in a club shares it)")
 @app_commands.guild_only()
 async def ratings_cmd(i: discord.Interaction):
-    data = all_ratings(i.guild.id)
+    data = all_club_ratings(i.guild.id)
     if not data:
-        return await i.response.send_message("No players yet. Register clubs with /addclub.", ephemeral=True)
+        return await i.response.send_message("No clubs yet. Register clubs with /addclub.", ephemeral=True)
     rows = sorted(data.items(), key=lambda kv: (kv[1][0], kv[1][1]))
     chunks, cur = [], ""
-    for uid, (ovr, code) in rows:
-        line = f"<@{uid}> · **{ovr} OVR** · {code}\n"
+    for rid, (ovr, code) in rows:
+        line = f"<@&{rid}> · **{ovr} OVR** · {code}\n"
         if len(cur) + len(line) > 3900:
             chunks.append(cur)
             cur = ""
         cur += line
     chunks.append(cur)
     embeds = [discord.Embed(description=c, color=0x3498DB) for c in chunks[:10]]
-    embeds[0].title = f"{LEAGUE_NAME} ENGINE PLAYER RATINGS"
-    embeds[0].set_author(name=f"{len(rows)} eligible players · Lowest to highest")
+    embeds[0].title = f"{LEAGUE_NAME} ENGINE CLUB RATINGS"
+    embeds[0].set_author(name=f"{len(rows)} clubs · Lowest to highest")
     await i.response.send_message(embeds=embeds)
 
 
-@tree.command(name="setrating", description="(Admin) Set a player's overall rating (to import current ratings)")
-@app_commands.describe(player="The player", ovr="Rating from 75 to 98")
+@tree.command(name="setrating", description="(Admin) Set a club's overall rating (to import current ratings)")
+@app_commands.describe(ovr="Rating from 75 to 98", club="The club's role", player="Or pick any member of the club")
 @app_commands.guild_only()
 @app_commands.default_permissions(manage_guild=True)
-async def setrating(i: discord.Interaction, player: discord.Member, ovr: app_commands.Range[int, 75, 98]):
+async def setrating(i: discord.Interaction, ovr: app_commands.Range[int, 75, 98],
+                    club: discord.Role = None, player: discord.Member = None):
     if not is_admin(i):
         return await deny(i)
-    base = ovr - rating_gain(player_stats(i.guild.id).get(player.id))
-    ex("INSERT OR REPLACE INTO ratings VALUES(?,?,?)", (i.guild.id, player.id, base))
-    await i.response.send_message(f"✅ {player.mention} is now **{rating_of(i.guild.id, player.id)} OVR**.", ephemeral=True)
+    if club:
+        c = registered_club(i.guild.id, club.id)
+    elif player:
+        c = member_club(player)
+    else:
+        return await i.response.send_message("Pick a `club` (or a `player` who is in one).", ephemeral=True)
+    if not c:
+        return await i.response.send_message("That isn't a registered club (or that player has no club role).", ephemeral=True)
+    base = ovr - rating_gain(club_stats_all(i.guild.id).get(c["role_id"]))
+    ex("INSERT OR REPLACE INTO club_ratings VALUES(?,?,?)", (i.guild.id, c["role_id"], base))
+    await i.response.send_message(
+        f"✅ <@&{c['role_id']}> is now **{club_rating(i.guild.id, c['role_id'])} OVR** (everyone in the club shares it).",
+        ephemeral=True)
 
 
-@tree.command(name="playercard", description="Show a player's card")
+@tree.command(name="playercard", description="Show a player's card (everyone in a club shares the club's overall)")
 @app_commands.describe(player="Whose card (default: you)")
 @app_commands.guild_only()
 async def playercard(i: discord.Interaction, player: discord.Member = None):
     player = player or i.user
     await i.response.defer()
     gid, season = i.guild.id, get_season(i.guild.id)
-    ovr = rating_of(gid, player.id)
-    mine = player_stats(gid, season).get(player.id, {"league": 0, "tourn": 0, "so": 0})
-    career = player_stats(gid).get(player.id, {"trophies": 0})
+    club = member_club(player)
+    if club:
+        ovr, code = club_rating(gid, club["role_id"]), club["code"]
+        mine = club_stats_all(gid, season).get(club["role_id"], {})
+        career = club_stats_all(gid).get(club["role_id"], {})
+    else:
+        ovr, code, mine, career = RATING_MIN, club_code_of(gid, player.id), {}, {}
     rank = next((n for n, r in enumerate(ballon_rows(gid, season), 1) if r["uid"] == player.id), None)
     file, _ = await make_card_file(
-        i.guild, player.id, club_code_of(gid, player.id), ovr,
+        i.guild, player.id, code, ovr,
         subtitle=f"Ballon d'Or #{rank}" if rank else f"{LEAGUE_NAME} Season {season}",
-        stats=[("Points", mine["league"] + mine["tourn"]), ("Spot-ons", mine["so"]), ("Trophies", career["trophies"])])
+        stats=[("Points", mine.get("league", 0) + mine.get("tourn", 0)), ("Spot-ons", mine.get("so", 0)),
+               ("Trophies", career.get("trophies", 0))])
     emb = discord.Embed(color=0x3498DB)
     emb.set_image(url="attachment://card.png")
     await i.followup.send(embed=emb, file=file)
