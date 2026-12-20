@@ -1,4 +1,4 @@
-import asyncio, functools, io, json, logging, math, os, re, signal, sqlite3, time
+import asyncio, functools, io, json, logging, math, os, random, re, signal, sqlite3, time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -95,6 +95,9 @@ CREATE INDEX IF NOT EXISTS ix_tx_role ON transactions(role_id);
 CREATE TABLE IF NOT EXISTS club_ratings(
   guild_id INTEGER NOT NULL, role_id INTEGER NOT NULL, base REAL NOT NULL, PRIMARY KEY(guild_id, role_id));
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS form_drops(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, role_id INTEGER NOT NULL,
+  matchday_id INTEGER NOT NULL, amount INTEGER NOT NULL, created_at INTEGER NOT NULL);
 """)
     try:
         con.execute("ALTER TABLE clubs ADD COLUMN president_id INTEGER")
@@ -402,6 +405,48 @@ def all_club_ratings(guild_id):
     stats = club_stats_all(guild_id)
     return {c["role_id"]: (rating_value(club_base(guild_id, c["role_id"]), stats.get(c["role_id"])), c["code"])
             for c in q("SELECT * FROM clubs WHERE guild_id=?", (guild_id,))}
+
+
+# ───────────── FORM DROPS ─────────────
+FORM_WINDOW = 3                                                 # matchdays that count as "recent form"
+FORM_DROP_CHANCE = float(os.getenv("FORM_DROP_CHANCE", "0.5"))  # chance a slumping club is actually downgraded (0 = off)
+FORM_MILD, FORM_DEEP = 0.60, 0.35                               # recent average below 60% -> -1, below 35% -> -2
+
+def apply_form_drops(guild_id, comp, season, clubs):
+    """After a matchday: a club scoring far below its own season average MIGHT lose 1 or 2 overall.
+    Needs 6+ finished matchdays in that competition; a club can't be hit again within 3 matchdays."""
+    ids = [r["id"] for r in q("""SELECT id FROM matchdays WHERE guild_id=? AND competition=? AND season=?
+                                 AND status='done' ORDER BY id DESC""", (guild_id, comp, season))]
+    if FORM_DROP_CHANCE <= 0 or len(ids) < 2 * FORM_WINDOW:
+        return []
+    recent_ids = ids[:FORM_WINDOW]
+    stats = club_stats_all(guild_id)
+    out = []
+    for c in clubs:
+        rid = c["role_id"]
+        pts = {r["matchday_id"]: r["points"] for r in q(
+            "SELECT matchday_id, points FROM matchday_scores WHERE role_id=? AND matchday_id IN (%s)" % ",".join("?" * len(ids)),
+            [rid] + ids)}
+        recent = [pts.get(m, 0) for m in recent_ids]
+        earlier = [pts.get(m, 0) for m in ids[FORM_WINDOW:]]
+        recent_avg, base_avg = sum(recent) / len(recent), sum(earlier) / len(earlier)
+        if base_avg < 4 or recent_avg >= base_avg * FORM_MILD:
+            continue
+        if q1("SELECT 1 FROM form_drops WHERE role_id=? AND matchday_id IN (%s)" % ",".join("?" * len(recent_ids)),
+              [rid] + recent_ids):
+            continue
+        if random.random() >= FORM_DROP_CHANCE:
+            continue
+        amount = 2 if recent_avg < base_avg * FORM_DEEP else 1
+        old = club_rating(guild_id, rid, stats)
+        new = max(RATING_MIN, old - amount)
+        if new == old:
+            continue
+        ex("INSERT OR REPLACE INTO club_ratings VALUES(?,?,?)", (guild_id, rid, new - rating_gain(stats.get(rid))))
+        ex("INSERT INTO form_drops(guild_id,role_id,matchday_id,amount,created_at) VALUES(?,?,?,?,?)",
+           (guild_id, rid, recent_ids[0], old - new, int(time.time())))
+        out.append((rid, old, new, c["code"], f"{recent_avg:.1f} pts/matchday lately vs {base_avg:.1f} earlier"))
+    return out
 
 
 def ballon_rows(guild_id, season):
@@ -819,6 +864,15 @@ class ResultsModal(discord.ui.Modal):
             up_emb = discord.Embed(title=f"{LEAGUE_NAME} ENGINE • RATING UPDATES • {info['label']} MD{md['number']}",
                                    description="\n".join(lines)[:4096], color=0x2ECC71)
             notes.append(await post_to(i, RATINGS_CHANNEL, "Rating updates", embed=up_emb))
+
+        # 5) form drops
+        drops = apply_form_drops(guild.id, comp, season, clubs)
+        if drops:
+            lines = [f"📉 <@&{rid}> **{old} → {new}** · {code} · {why}" for rid, old, new, code, why in drops]
+            drop_emb = discord.Embed(title=f"{LEAGUE_NAME} ENGINE • FORM DROP • {info['label']} MD{md['number']}",
+                                     description="\n".join(lines)[:4096], color=0xE74C3C)
+            drop_emb.set_footer(text="Scoring far below their own average can cost a club 1-2 overall. Good results bring it back.")
+            notes.append(await post_to(i, RATINGS_CHANNEL, "Form drops", embed=drop_emb))
         await i.followup.send("\n".join(notes), ephemeral=True)
 
 
@@ -1227,6 +1281,48 @@ async def removetrophy(i: discord.Interaction, trophy_id: int):
     await i.response.send_message(f"🗑️ Removed **{t['name']}** (S{t['season']}) from <@{t['user_id']}>.", ephemeral=True)
 
 
+def _cap(lines, limit=1000):
+    out, used = [], 0
+    for n, ln in enumerate(lines):
+        if used + len(ln) + 1 > limit:
+            out.append(f"*…and {len(lines) - n} more*")
+            break
+        out.append(ln)
+        used += len(ln) + 1
+    return "\n".join(out)
+
+
+@tree.command(name="trophycabinet", description="View a club's trophy cabinet: season titles and trophies won")
+@app_commands.describe(club="Which club's cabinet to view (default: your own)")
+@app_commands.guild_only()
+async def trophycabinet(i: discord.Interaction, club: discord.Role = None):
+    c = registered_club(i.guild.id, club.id) if club else member_club(i.user)
+    if not c:
+        return await i.response.send_message(
+            "That role isn't a registered club." if club else "You don't have a club role. Pick a club with the `club` option.",
+            ephemeral=True)
+    rid = c["role_id"]
+    titles = []
+    for h in q("SELECT season, summary FROM season_history WHERE guild_id=? ORDER BY season DESC", (i.guild.id,)):
+        try:
+            champs = json.loads(h["summary"]).get("champions", {})
+        except ValueError:
+            continue
+        for comp, ch in champs.items():
+            if comp in COMPS and ch.get("role_id") == rid:
+                titles.append(f"{COMPS[comp]['emoji']} **Season {h['season']}** · {COMPS[comp]['label']} champions · {ch['pts']} pts")
+    won = q("""SELECT t.* FROM trophies t WHERE t.guild_id=? AND
+               COALESCE(t.role_id, (SELECT c.role_id FROM clubs c WHERE c.guild_id=t.guild_id AND c.president_id=t.user_id LIMIT 1)) = ?
+               ORDER BY t.season DESC, t.id DESC""", (i.guild.id, rid))
+    emb = discord.Embed(title=f"🏆 {c['code']} • Trophy Cabinet", color=0xF1C40F,
+                        description=f"<@&{rid}>\n**{len(titles)}** season titles · **{len(won)}** trophies recorded")
+    emb.add_field(name="🏁 Season titles", value=_cap(titles) or "*None yet.*", inline=False)
+    emb.add_field(name="🏆 Trophies", value=_cap([f"S{t['season']} · **{t['name']}** · <@{t['user_id']}>" for t in won]) or "*None yet.*",
+                  inline=False)
+    emb.set_footer(text=f"{LEAGUE_NAME} ENGINE")
+    await i.response.send_message(embed=emb)
+
+
 # ───────────── RATINGS / BALLON D'OR / PLAYER CARD ─────────────
 @tree.command(name="ballondor", description="Show the Ballon d'Or top 10")
 @app_commands.describe(season="Season (default: current)")
@@ -1277,6 +1373,52 @@ async def setrating(i: discord.Interaction, ovr: app_commands.Range[int, 75, 98]
     await i.response.send_message(
         f"✅ <@&{c['role_id']}> is now **{club_rating(i.guild.id, c['role_id'])} OVR** (everyone in the club shares it).",
         ephemeral=True)
+
+
+async def adjust_overall(i, amount, club, player, sign):
+    if not is_admin(i):
+        return await deny(i)
+    if club:
+        c = registered_club(i.guild.id, club.id)
+    elif player:
+        c = member_club(player)
+    else:
+        return await i.response.send_message("Pick a `club` (or a `player` who is in one).", ephemeral=True)
+    if not c:
+        return await i.response.send_message("That isn't a registered club (or that player has no club role).", ephemeral=True)
+    gid, rid = i.guild.id, c["role_id"]
+    old = club_rating(gid, rid)
+    new = max(RATING_MIN, min(RATING_MAX, old + sign * amount))
+    if new == old:
+        return await i.response.send_message(
+            f"<@&{rid}> is already at **{old} OVR**, the {'maximum' if sign > 0 else 'minimum'} ({RATING_MAX if sign > 0 else RATING_MIN}).",
+            ephemeral=True)
+    base = new - rating_gain(club_stats_all(gid).get(rid))
+    ex("INSERT OR REPLACE INTO club_ratings VALUES(?,?,?)", (gid, rid, base))
+    now = club_rating(gid, rid)
+    verb = "➕ Added" if sign > 0 else "➖ Removed"
+    clamp = f" (capped at {RATING_MAX if sign > 0 else RATING_MIN})" if new != old + sign * amount else ""
+    await i.response.send_message(
+        f"{verb} **{amount}** overall {'to' if sign > 0 else 'from'} <@&{rid}>: **{old} → {now} OVR**{clamp}. "
+        f"Everyone in the club shares it, and it keeps growing with results from here.", ephemeral=True)
+
+
+@tree.command(name="addoverall", description="(Admin) Add overall to a club's cards (everyone in the club shares it)")
+@app_commands.describe(amount="How many overall points to add", club="The club's role", player="Or pick any member of the club")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+async def addoverall(i: discord.Interaction, amount: app_commands.Range[int, 1, 23],
+                     club: discord.Role = None, player: discord.Member = None):
+    await adjust_overall(i, amount, club, player, 1)
+
+
+@tree.command(name="unaddoverall", description="(Admin) Remove overall from a club's cards (undo /addoverall)")
+@app_commands.describe(amount="How many overall points to remove", club="The club's role", player="Or pick any member of the club")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+async def unaddoverall(i: discord.Interaction, amount: app_commands.Range[int, 1, 23],
+                       club: discord.Role = None, player: discord.Member = None):
+    await adjust_overall(i, amount, club, player, -1)
 
 
 @tree.command(name="playercard", description="Show a player's card (everyone in a club shares the club's overall)")
