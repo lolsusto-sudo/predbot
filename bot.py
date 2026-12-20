@@ -1,4 +1,4 @@
-import asyncio, functools, json, logging, math, os, re, sqlite3, time
+import asyncio, functools, io, json, logging, math, os, re, signal, sqlite3, time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -44,6 +44,8 @@ BALLON_CHANNEL = os.getenv("BALLON_CHANNEL", "ballon-dor")
 RATINGS_CHANNEL = os.getenv("RATINGS_CHANNEL", "player-ratings")
 HISTORY_CHANNEL = os.getenv("HISTORY_CHANNEL", "history")
 TROPHY_CHANNEL = os.getenv("TROPHY_CHANNEL", "trophy-cabinet")
+BACKUP_CHANNEL = os.getenv("BACKUP_CHANNEL", "bot-backups")   # private channel where the bot stores its database backups
+BACKUP_KEEP = 10
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("predbot")
@@ -52,7 +54,8 @@ log = logging.getLogger("predbot")
 os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 con = sqlite3.connect(DB_PATH)
 con.row_factory = sqlite3.Row
-con.executescript("""
+def init_db():
+    con.executescript("""
 CREATE TABLE IF NOT EXISTS clubs(
   role_id INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL, code TEXT NOT NULL, president_id INTEGER);
 CREATE TABLE IF NOT EXISTS settings(
@@ -91,24 +94,28 @@ CREATE TABLE IF NOT EXISTS transactions(
 CREATE INDEX IF NOT EXISTS ix_tx_role ON transactions(role_id);
 CREATE TABLE IF NOT EXISTS club_ratings(
   guild_id INTEGER NOT NULL, role_id INTEGER NOT NULL, base REAL NOT NULL, PRIMARY KEY(guild_id, role_id));
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 """)
-try:
-    con.execute("ALTER TABLE clubs ADD COLUMN president_id INTEGER")
-except sqlite3.OperationalError:
-    pass
-try:
-    con.execute("ALTER TABLE matchday_scores ADD COLUMN user_id INTEGER")
-except sqlite3.OperationalError:
-    pass
-try:
-    con.execute("ALTER TABLE trophies ADD COLUMN role_id INTEGER")
-except sqlite3.OperationalError:
-    pass
-# Old rows: credit them to whoever is president of that club now.
-con.execute("""UPDATE matchday_scores SET user_id =
-               (SELECT president_id FROM clubs WHERE clubs.role_id = matchday_scores.role_id)
-               WHERE user_id IS NULL""")
-con.commit()
+    try:
+        con.execute("ALTER TABLE clubs ADD COLUMN president_id INTEGER")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        con.execute("ALTER TABLE matchday_scores ADD COLUMN user_id INTEGER")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        con.execute("ALTER TABLE trophies ADD COLUMN role_id INTEGER")
+    except sqlite3.OperationalError:
+        pass
+    # Old rows: credit them to whoever is president of that club now.
+    con.execute("""UPDATE matchday_scores SET user_id =
+                   (SELECT president_id FROM clubs WHERE clubs.role_id = matchday_scores.role_id)
+                   WHERE user_id IS NULL""")
+    con.commit()
+
+
+init_db()
 
 
 def q(sql, args=()):
@@ -484,7 +491,21 @@ class Bot(discord.Client):
         super().__init__(intents=discord.Intents.default())
         self.tree = app_commands.CommandTree(self)
 
+    async def close(self):
+        try:   # last-second backup so a restart/redeploy never loses the latest changes
+            if not db_is_empty() and con.total_changes != _last_backup_changes:
+                g = backup_guild()
+                if g:
+                    await asyncio.wait_for(push_backup(g, "shutdown"), timeout=8)
+        except Exception:
+            log.exception("Shutdown backup failed")
+        await super().close()
+
     async def setup_hook(self):
+        try:   # hosts stop bots with SIGTERM: turn that into a clean close() so the shutdown backup runs
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, lambda: asyncio.ensure_future(self.close()))
+        except Exception:
+            pass   # not supported on Windows
         if GUILD_ID:
             g = discord.Object(id=int(GUILD_ID))
             self.tree.copy_global_to(guild=g)
@@ -495,6 +516,15 @@ class Bot(discord.Client):
 
     async def on_ready(self):
         log.info("Logged in as %s", self.user)
+        if getattr(self, "_started", False):   # on_ready also fires after reconnects
+            return
+        self._started = True
+        await auto_restore()
+        if not backup_guild():
+            await alert_owner(f"⚠️ **{LEAGUE_NAME} bot:** I can't find a `{BACKUP_CHANNEL}` channel, so my data is NOT being backed up. "
+                              f"Create a private channel with that name and give me View Channel, Send Messages, Attach Files "
+                              f"and Read Message History.")
+        backup_loop.start()
 
 bot = Bot()
 tree = bot.tree
@@ -1272,6 +1302,207 @@ async def playercard(i: discord.Interaction, player: discord.Member = None):
     emb = discord.Embed(color=0x3498DB)
     emb.set_image(url="attachment://card.png")
     await i.followup.send(embed=emb, file=file)
+
+
+# ───────────── BACKUPS (so nothing is ever lost on a restart) ─────────────
+# Many hosts wipe local files whenever the bot restarts or is redeployed. So the bot keeps copies of its
+# database in a private Discord channel (within ~20 seconds of any change, and once more on shutdown) and
+# restores the latest copy by itself if it wakes up empty - or with data older than the newest backup.
+STALE_AFTER = 120   # seconds the newest backup may be ahead of the local database before the local copy counts as outdated
+_last_backup_changes = None
+_warned_no_channel = False
+_backup_failures = 0
+
+def db_is_empty():
+    r = q1("SELECT (SELECT COUNT(*) FROM clubs) + (SELECT COUNT(*) FROM matchdays) + (SELECT COUNT(*) FROM settings) n")
+    return r["n"] == 0
+
+def touch_saved(ts=None):
+    ex("INSERT OR REPLACE INTO meta VALUES('saved_at', ?)", (str(ts if ts is not None else time.time()),))
+
+def local_saved_at():
+    r = q1("SELECT value FROM meta WHERE key='saved_at'")
+    try:
+        return float(r["value"]) if r else 0.0
+    except ValueError:
+        return 0.0
+
+def snapshot_bytes():
+    tmp = DB_PATH + ".snapshot"
+    dest = sqlite3.connect(tmp)
+    try:
+        con.backup(dest)
+    finally:
+        dest.close()
+    try:
+        with open(tmp, "rb") as f:
+            return f.read()
+    finally:
+        os.remove(tmp)
+
+def restore_from_bytes(data, when=None):
+    tmp = DB_PATH + ".restore"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    try:
+        src = sqlite3.connect(tmp)
+        try:
+            if not src.execute("SELECT 1 FROM sqlite_master WHERE name='clubs'").fetchone():
+                raise ValueError("that file isn't a bot backup")
+            src.backup(con)
+        finally:
+            src.close()
+    finally:
+        os.remove(tmp)
+    init_db()   # bring an older backup up to the current layout
+    if when is not None:
+        touch_saved(when.timestamp())
+
+async def alert_owner(text):
+    """DM the bot's owner - used when backups stop working, so it never fails silently."""
+    try:
+        app = await bot.application_info()
+        await app.owner.send(text)
+    except Exception as e:
+        log.warning("Could not DM the bot owner (%s): %s", e, text)
+
+async def push_backup(guild, reason="auto"):
+    """Upload a copy of the database. Returns (file_name, error)."""
+    global _last_backup_changes
+    ch = find_channel(guild, BACKUP_CHANNEL)
+    if not ch:
+        return None, (f"I can't find a channel called `{BACKUP_CHANNEL}`. Create a private one and give me View Channel, "
+                      f"Send Messages, Attach Files and Read Message History.")
+    touch_saved()
+    mark = con.total_changes
+    data = snapshot_bytes()
+    name = f"bot-backup-{datetime.now(TZ):%Y%m%d-%H%M%S}.db"
+    n = q1("SELECT COUNT(*) n FROM clubs")["n"]
+    try:
+        await ch.send(content=f"💾 {LEAGUE_NAME} ENGINE backup · {reason} · {n} clubs · {len(data) // 1024 + 1} KB",
+                      file=discord.File(io.BytesIO(data), filename=name))
+    except discord.HTTPException as e:
+        return None, f"Discord refused the upload (error {e.status}). Check my permissions in {ch.mention}."
+    _last_backup_changes = mark
+    try:   # keep only the newest few
+        mine = [m async for m in ch.history(limit=100)
+                if m.author.id == bot.user.id and any(a.filename.startswith("bot-backup-") for a in m.attachments)]
+        for m in mine[BACKUP_KEEP:]:
+            await m.delete()
+    except discord.HTTPException:
+        pass
+    return name, None
+
+async def fetch_latest_backup(guild):
+    """(bytes, when) of the newest backup in the backup channel, or None."""
+    ch = find_channel(guild, BACKUP_CHANNEL)
+    if not ch:
+        return None
+    async for m in ch.history(limit=100):
+        if m.author.id == bot.user.id:
+            for a in m.attachments:
+                if a.filename.startswith("bot-backup-") and a.filename.endswith(".db"):
+                    return await a.read(), m.created_at
+    return None
+
+def backup_guild():
+    guilds = sorted(bot.guilds, key=lambda g: str(g.id) != GUILD_ID)   # the configured server first
+    return next((g for g in guilds if find_channel(g, BACKUP_CHANNEL)), None)
+
+async def auto_restore():
+    """On startup: restore the newest backup if the database is empty OR older than that backup."""
+    empty = db_is_empty()
+    for g in sorted(bot.guilds, key=lambda g: str(g.id) != GUILD_ID):
+        try:
+            found = await fetch_latest_backup(g)
+        except discord.HTTPException as e:
+            log.warning("Could not read backups in %s: %s", g, e)
+            continue
+        if not found:
+            continue
+        data, when = found
+        if not empty and when.timestamp() - local_saved_at() <= STALE_AFTER:
+            return   # local data is at least as new as the backup: keep it
+        why = "empty" if empty else "older than my latest backup"
+        try:
+            restore_from_bytes(data, when)
+        except Exception:
+            log.exception("Backup restore failed")
+            continue
+        log.warning("Database was %s - restored the backup from %s", why, when)
+        try:
+            await find_channel(g, BACKUP_CHANNEL).send(
+                f"♻️ My database was {why} after a restart, so I restored the latest backup (from <t:{int(when.timestamp())}:F>).")
+        except discord.HTTPException:
+            pass
+        return
+    if empty:
+        log.warning("Database is empty and no backup was found (create a `%s` channel so I can keep backups).", BACKUP_CHANNEL)
+
+@tasks.loop(seconds=20)
+async def backup_loop():
+    """Back up within ~20 seconds of any change. Never backs up an empty database over a good one."""
+    global _warned_no_channel, _backup_failures
+    if con.total_changes == _last_backup_changes or db_is_empty():
+        return
+    g = backup_guild()
+    if not g:
+        if not _warned_no_channel:
+            _warned_no_channel = True
+            log.warning("No `%s` channel found - backups are OFF until you create it.", BACKUP_CHANNEL)
+            await alert_owner(f"⚠️ **{LEAGUE_NAME} bot:** backups are OFF - I can't find a `{BACKUP_CHANNEL}` channel.")
+        return
+    try:
+        name, err = await push_backup(g)
+    except Exception as e:
+        name, err = None, repr(e)
+    if name:
+        _backup_failures = 0
+    else:
+        _backup_failures += 1
+        log.warning("Backup failed: %s", err)
+        if _backup_failures == 3:
+            await alert_owner(f"⚠️ **{LEAGUE_NAME} bot:** my last 3 backups failed - {err}")
+
+@backup_loop.before_loop
+async def _wait_backup():
+    await bot.wait_until_ready()
+
+
+@tree.command(name="backupnow", description="(Admin) Save a database backup to the backup channel right now")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+async def backupnow(i: discord.Interaction):
+    if not is_admin(i):
+        return await deny(i)
+    await i.response.defer(ephemeral=True)
+    name, err = await push_backup(i.guild, "manual")
+    await i.followup.send(f"✅ Backup saved as `{name}` in #{BACKUP_CHANNEL}." if name else f"❌ {err}", ephemeral=True)
+
+
+@tree.command(name="restorebackup", description="(Admin) Replace ALL data with the latest backup from the backup channel")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+async def restorebackup(i: discord.Interaction):
+    if not is_admin(i):
+        return await deny(i)
+
+    async def go(ci: discord.Interaction):
+        await ci.response.edit_message(content="⏳ Restoring…", view=None)
+        try:
+            found = await fetch_latest_backup(ci.guild)
+            if not found:
+                return await ci.edit_original_response(content=f"❌ No backup found in #{BACKUP_CHANNEL}.")
+            data, when = found
+            restore_from_bytes(data, when)
+        except Exception:
+            log.exception("restorebackup failed")
+            return await ci.edit_original_response(content="❌ Restore failed. Check the bot log.")
+        await ci.edit_original_response(content=f"♻️ Restored the backup from <t:{int(when.timestamp())}:F>.")
+
+    await i.response.send_message(
+        f"Replace **everything** (clubs, points, balances, ratings) with the latest backup from #{BACKUP_CHANNEL}? "
+        f"Anything newer than that backup will be lost.", view=ConfirmView(i.user.id, go), ephemeral=True)
 
 
 # ───────────── AUTO-POST PREDICTIONS AT DEADLINE ─────────────
