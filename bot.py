@@ -12,12 +12,12 @@ import cards
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
 GUILD_ID = os.getenv("GUILD_ID", "").strip()
-TZ = ZoneInfo(os.getenv("TIMEZONE", "UTC"))
+TZ = ZoneInfo("Europe/Warsaw")   # fixed on purpose: ignores any TIMEZONE setting in .env / the host, so kickoff times are always Polish time
 DB_PATH = os.getenv("DB_PATH", "data/bot.db")
 LEAGUE_NAME = os.getenv("LEAGUE_NAME", "APL")
 DEADLINE_MIN = int(os.getenv("DEADLINE_MINUTES", "60"))
 CURRENCY = os.getenv("CURRENCY", f"{LEAGUE_NAME} $")
-CASH_PER_POINT = int(os.getenv("CASH_PER_POINT", "1000"))   # paid to a club for every point it scores in a matchday
+CASH_PER_POINT = int(os.getenv("CASH_PER_POINT", "10000"))   # paid to a club for every point it scores in a matchday
 
 PTS_OUTCOME, PTS_DRAW, PTS_SPOT_ON = 2, 3, 5
 
@@ -162,6 +162,10 @@ def member_club(member):
 def open_matchday(guild_id, comp):
     return q1("SELECT * FROM matchdays WHERE guild_id=? AND competition=? AND status='open' ORDER BY id DESC LIMIT 1",
               (guild_id, comp))
+
+def pl_time(ts):
+    """A timestamp as plain Polish clock time (Discord's own <t:> times show in each viewer's device timezone)."""
+    return datetime.fromtimestamp(ts, TZ).strftime("%a %d %b, %H:%M")
 
 def deadline_of(m):
     return m["kickoff"] - DEADLINE_MIN * 60
@@ -748,7 +752,8 @@ class SendMatchdayModal(discord.ui.Modal):
             ex("INSERT INTO matches(matchday_id,idx,home,away,kickoff) VALUES(?,?,?,?,?)", (mid, idx, h, a, ko))
 
         info = COMPS[comp]
-        lines = [f"**{h}** vs **{a}**\n🕒 <t:{ko}:F> · 🔒 locks <t:{ko - DEADLINE_MIN * 60}:R>" for h, a, ko in parsed]
+        lines = [f"**{h}** vs **{a}**\n🕒 <t:{ko}:F> · 🇵🇱 {pl_time(ko)} (Poland)\n"
+                 f"🔒 locks <t:{ko - DEADLINE_MIN * 60}:R> · 🇵🇱 {pl_time(ko - DEADLINE_MIN * 60)}" for h, a, ko in parsed]
         emb = discord.Embed(title=f"{info['emoji']} {info['title']} • MATCHDAY {num}",
                             description="\n\n".join(lines), color=info["color"])
         emb.add_field(name="How to play",
@@ -1671,7 +1676,7 @@ async def reveal_loop():
             desc += "\n\n🚫 **No prediction:** " + " ".join(missing)
         emb = discord.Embed(title=f"🔒 {m['home']} vs {m['away']}", description=desc[:4096], color=info["color"])
         emb.set_author(name=f"{info['label']} • Matchday {m['number']} • predictions locked")
-        emb.add_field(name="Kickoff", value=f"<t:{m['kickoff']}:F>")
+        emb.add_field(name="Kickoff", value=f"<t:{m['kickoff']}:F>\n🇵🇱 {pl_time(m['kickoff'])} (Poland)")
         await ch.send(embed=emb)
 
 @reveal_loop.before_loop
