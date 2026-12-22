@@ -1678,7 +1678,442 @@ async def reveal_loop():
 async def _wait():
     await bot.wait_until_ready()
 
+# ───────────── NEW FEATURES (paste above the __main__ block) ─────────────
+"""Add-on features for bot.py: trophies in the Ballon d'Or, stats, leaders, Team of the Week, brackets."""
+import io, json, logging, random, time
+from collections import Counter
+from datetime import datetime
 
+import discord
+from discord import app_commands
+from PIL import Image, ImageDraw, ImageFont
+
+log = logging.getLogger("predbot")
+B = None  # the running bot.py module
+
+
+# ───────────── STATS ─────────────
+def pct(a, b):
+    return round(100 * a / b) if b else None
+
+def show(v, suffix="%"):
+    return "--" if v is None else f"{v}{suffix}"
+
+def finished_picks(guild_id, season=None):
+    """One dict per locked-in prediction on a finished match."""
+    sql = """SELECT p.*, m.home_goals hg, m.away_goals ag, m.kickoff, m.id mid, d.id md
+             FROM predictions p JOIN matches m ON m.id=p.match_id JOIN matchdays d ON d.id=m.matchday_id
+             WHERE d.guild_id=? AND d.status='done' AND m.home_goals IS NOT NULL"""
+    args = [guild_id]
+    if season is not None:
+        sql, args = sql + " AND d.season=?", args + [season]
+    rows = [dict(r) for r in B.q(sql, args)]
+    picks = {}   # what each club backed, per match
+    for r in rows:
+        r["pick"] = B.outcome(r["p1h"], r["p1a"])
+        picks.setdefault(r["mid"], Counter())[r["pick"]] += 1
+    last = {}    # latest kickoff of each matchday (used for Clutch)
+    for r in B.q("SELECT matchday_id md, MAX(kickoff) k FROM matches GROUP BY matchday_id"):
+        last[r["md"]] = r["k"]
+    for r in rows:
+        actual = (r["hg"], r["ag"])
+        r["points"], r["so"] = B.score_match((r["p1h"], r["p1a"]), (r["p2h"], r["p2a"]), actual)
+        r["correct"] = r["pick"] == B.outcome(*actual)
+        others = picks[r["mid"]]
+        # bold = fewer than half of the clubs backed this outcome (needs 3+ clubs)
+        r["bold"] = others[r["pick"]] * 2 < sum(others.values()) if sum(others.values()) >= 3 else None
+        r["clutch"] = r["kickoff"] == last[r["md"]]
+    return rows
+
+def matchday_history(guild_id, role_id, season=None):
+    """[(points, matches_in_matchday, label)] oldest first."""
+    sql = """SELECT ms.points, d.number, d.competition,
+                    (SELECT COUNT(*) FROM matches m WHERE m.matchday_id=d.id) n
+             FROM matchday_scores ms JOIN matchdays d ON d.id=ms.matchday_id
+             WHERE d.guild_id=? AND ms.role_id=? AND d.status='done'"""
+    args = [guild_id, role_id]
+    if season is not None:
+        sql, args = sql + " AND d.season=?", args + [season]
+    return [(r["points"], r["n"], f"{B.COMPS[r['competition']]['label']} MD{r['number']}")
+            for r in B.q(sql + " ORDER BY d.id", args)]
+
+def form_change(hist):
+    """Average of the last 3 matchdays minus the average before them (None if not enough data)."""
+    if len(hist) < 4:
+        return None
+    recent, earlier = [h[0] for h in hist[-3:]], [h[0] for h in hist[:-3]]
+    return sum(recent) / len(recent) - sum(earlier) / len(earlier)
+
+def club_card_stats(guild_id, role_id, season=None, rows=None):
+    rows = finished_picks(guild_id, season) if rows is None else rows
+    mine = [r for r in rows if r["role_id"] == role_id]
+    hist = matchday_history(guild_id, role_id, season)
+    bold = [r for r in mine if r["bold"] is not None]
+    clutch = [r for r in mine if r["clutch"]]
+    recent = hist[-3:]
+    return {
+        "ACC": pct(sum(r["correct"] for r in mine), len(mine)),
+        "BLD": pct(sum(r["bold"] for r in bold), len(bold)),
+        "CON": pct(sum(h[0] > 0 for h in hist), len(hist)),
+        "SPT": pct(sum(r["so"] for r in mine), len(mine)),
+        "CLT": pct(sum(r["correct"] for r in clutch), len(clutch)),
+        "FRM": pct(sum(h[0] for h in recent), B.PTS_SPOT_ON * sum(h[1] for h in recent)),
+    }
+
+
+# ───────────── BALLON D'OR (trophies count) ─────────────
+def ballon_rows(guild_id, season):
+    """Points = trophy points + spot-ons. Ties go to whoever has MORE trophies."""
+    rows = [{"uid": uid, "pts": s["trophy"] + s["so"], "trophy": s["trophy"], "so": s["so"], "n": s["trophies"]}
+            for uid, s in B.player_stats(guild_id, season).items() if s["trophy"] + s["so"] > 0]
+    return sorted(rows, key=lambda r: (-r["pts"], -r["n"], -r["so"], r["uid"]))
+
+def ballon_embed(guild_id, season, final=False):
+    names = {}
+    for t in B.q("SELECT user_id, name FROM trophies WHERE guild_id=? AND season=?", (guild_id, season)):
+        names.setdefault(t["user_id"], Counter())[t["name"]] += 1
+    lines = []
+    for n, r in enumerate(ballon_rows(guild_id, season)[:10], 1):
+        won = ", ".join(f"{k} x{v}" if v > 1 else k for k, v in names.get(r["uid"], {}).items())
+        lines.append(f"**{n}.** <@{r['uid']}> — **{r['pts']} pts** · 🏆 {r['n']} won · 🎯 {r['so']} spot-ons"
+                     + (f"\n└ {won}" if won else ""))
+    return discord.Embed(
+        title=f"🏆 {B.LEAGUE_NAME} Season {season} — Ballon d'Or {'FINAL ' if final else ''}Top 10",
+        description=("Trophy points + 1 per spot-on. Level on points: more trophies wins.\n\n"
+                     + ("\n".join(lines) or "*No points yet.*"))[:4096],
+        color=0xF1C40F)
+
+def award_trophy(guild_id, role_id, season, name, points):
+    """Give a trophy to a club's president, once. Returns True if it was added."""
+    club = B.registered_club(guild_id, role_id)
+    if not club or not club["president_id"]:
+        return False
+    if B.q1("SELECT 1 FROM trophies WHERE guild_id=? AND season=? AND name=? AND role_id=?",
+            (guild_id, season, name, role_id)):
+        return False
+    B.ex("INSERT INTO trophies(guild_id,user_id,season,name,points,created_at,role_id) VALUES(?,?,?,?,?,?,?)",
+         (guild_id, club["president_id"], season, name, points, int(time.time()), role_id))
+    return True
+
+
+# ───────────── TEAM OF THE WEEK ─────────────
+async def post_totw(i, comp, md):
+    players = {}
+    for r in finished_picks(i.guild.id):
+        if r["md"] != md["id"]:
+            continue
+        p = players.setdefault(r["user_id"], {"pts": 0, "so": 0, "role_id": r["role_id"]})
+        p["pts"] += r["points"]
+        p["so"] += r["so"]
+    top = sorted((x for x in players.items() if x[1]["pts"] > 0),
+                 key=lambda x: (-x[1]["pts"], -x[1]["so"], x[0]))[:5]
+    if not top:
+        return None
+    ratings = B.all_club_ratings(i.guild.id)
+    images, lines = [], []
+    for n, (uid, p) in enumerate(top, 1):
+        ovr, code = ratings.get(p["role_id"], (B.RATING_MIN, "—"))
+        file, _ = await B.make_card_file(i.guild, uid, code, ovr)
+        images.append(Image.open(file.fp).convert("RGBA"))
+        lines.append(f"**{n}.** <@{uid}> · {code} · **{p['pts']} pts** · {p['so']} SO")
+    h = 500
+    images = [im.resize((round(im.width * h / im.height), h)) for im in images]
+    sheet = Image.new("RGBA", (sum(im.width for im in images) + 20 * (len(images) + 1), h + 40), (24, 26, 32, 255))
+    x = 20
+    for im in images:
+        sheet.alpha_composite(im, (x, 20))
+        x += im.width + 20
+    buf = io.BytesIO()
+    sheet.save(buf, "PNG")
+    buf.seek(0)
+    emb = discord.Embed(title=f"⭐ TEAM OF THE WEEK • {B.COMPS[comp]['label']} MD{md['number']}",
+                        description="\n".join(lines), color=B.COMPS[comp]["color"])
+    emb.set_image(url="attachment://totw.png")
+    return await B.post_to(i, B.MOTM_CHANNEL, "Team of the Week", embed=emb,
+                           file=discord.File(buf, filename="totw.png"))
+
+
+# ───────────── BRACKETS ─────────────
+def build_rounds(teams):
+    """rounds[r][m] = [team_a, team_b, winner]. Byes go to some round 1 matches."""
+    size = 2
+    while size < len(teams):
+        size *= 2
+    teams = teams[:]
+    random.shuffle(teams)
+    byes = size - len(teams)
+    first = []
+    for m in range(size // 2):
+        a = teams.pop()
+        b = None if m < byes else teams.pop()
+        first.append([a, b, a if b is None else None])
+    rounds = [first]
+    while len(rounds[-1]) > 1:
+        rounds.append([[None, None, None] for _ in range(len(rounds[-1]) // 2)])
+    for m in range(byes):
+        advance(rounds, 0, m, first[m][0])
+    return rounds
+
+def advance(rounds, r, m, team):
+    rounds[r][m][2] = team
+    if r + 1 < len(rounds):
+        rounds[r + 1][m // 2][m % 2] = team
+
+def font(size):
+    try:
+        return ImageFont.truetype("DejaVuSans-Bold.ttf", size)
+    except OSError:
+        return ImageFont.load_default(size)
+
+def clean(text):
+    """Drop emojis and symbols the font can't draw."""
+    return "".join(c for c in text if ord(c) < 0x2000).strip()[:18] or "Team"
+
+def draw_bracket(title, rounds, names):
+    bw, bh, gap, slot = 230, 36, 60, 92
+    width = 40 + (len(rounds) + 1) * (bw + gap)
+    height = max(100 + len(rounds[0]) * slot * 1, 260)
+    img = Image.new("RGB", (width, height), (16, 20, 34))
+    d = ImageDraw.Draw(img)
+    d.text((30, 22), clean(title).upper(), font=font(30), fill=(245, 208, 90))
+    span = height - 90
+    centre = lambda r, m: 80 + span * (m + 0.5) / len(rounds[r])
+
+    def box(x, y, team, won):
+        d.rounded_rectangle([x, y, x + bw, y + bh], 8, fill=(245, 208, 90) if won else (36, 44, 68))
+        label = names.get(str(team), "Team") if team else ("BYE" if team == 0 else "TBD")
+        d.text((x + 12, y + bh / 2), clean(label), font=font(17), anchor="lm",
+               fill=(20, 20, 20) if won else (235, 238, 245))
+
+    for r, matches in enumerate(rounds):
+        x = 30 + r * (bw + gap)
+        for m, (a, b, w) in enumerate(matches):
+            y = centre(r, m)
+            box(x, y - bh - 3, a, w is not None and w == a)
+            box(x, y + 3, 0 if (r == 0 and b is None) else b, w is not None and w == b)
+            nx = x + bw + gap
+            ny = centre(r + 1, m // 2) + (-bh / 2 - 3 if m % 2 == 0 else bh / 2 + 3) if r + 1 < len(rounds) else y
+            d.line([(x + bw, y), (x + bw + gap / 2, y), (x + bw + gap / 2, ny), (nx, ny)], fill=(110, 122, 160), width=2)
+    champ = rounds[-1][0][2]
+    x = 30 + len(rounds) * (bw + gap)
+    y = centre(len(rounds) - 1, 0)
+    d.text((x + bw / 2, y - 38), "CHAMPION", font=font(18), anchor="mm", fill=(245, 208, 90))
+    box(x, y - bh / 2, champ, champ is not None)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    buf.seek(0)
+    return buf
+
+def get_bracket(guild_id, name):
+    return B.q1("SELECT * FROM brackets WHERE guild_id=? AND name=? COLLATE NOCASE", (guild_id, name))
+
+def bracket_message(guild, name, rounds, points):
+    ids = {t for rnd in rounds for m in rnd for t in m[:2] if t}
+    names = {str(t): (guild.get_role(t).name if guild.get_role(t) else "Unknown") for t in ids}
+    emb = discord.Embed(title=f"🏆 {name}", color=0xF1C40F)
+    emb.set_image(url="attachment://bracket.png")
+    emb.set_footer(text=f"Winner gets {points} Ballon d'Or pts")
+    return emb, discord.File(draw_bracket(name, rounds, names), filename="bracket.png")
+
+
+class TeamPicker(discord.ui.View):
+    def __init__(self, user_id, name, points):
+        super().__init__(timeout=180)
+        self.user_id, self.name, self.points = user_id, name, points
+
+    async def interaction_check(self, i):
+        return i.user.id == self.user_id
+
+    @discord.ui.select(cls=discord.ui.RoleSelect, placeholder="Pick the team roles", min_values=2, max_values=25)
+    async def pick(self, i: discord.Interaction, select: discord.ui.RoleSelect):
+        bad = [r.mention for r in select.values if not B.registered_club(i.guild.id, r.id)]
+        if bad:
+            return await i.response.send_message("Not registered clubs: " + " ".join(bad), ephemeral=True)
+        if get_bracket(i.guild.id, self.name):
+            return await i.response.send_message("A bracket with that name already exists.", ephemeral=True)
+        self.stop()
+        rounds = build_rounds([r.id for r in select.values])
+        B.ex("INSERT INTO brackets(guild_id,name,points,rounds) VALUES(?,?,?,?)",
+             (i.guild.id, self.name, self.points, json.dumps(rounds)))
+        await i.response.edit_message(content="✅ Teams drawn.", view=None)
+        emb, file = bracket_message(i.guild, self.name, rounds, self.points)
+        await i.channel.send(embed=emb, file=file)
+
+
+async def bracket_names(i: discord.Interaction, current: str):
+    rows = B.q("SELECT name FROM brackets WHERE guild_id=?", (i.guild.id,))
+    return [app_commands.Choice(name=r["name"], value=r["name"])
+            for r in rows if current.lower() in r["name"].lower()][:25]
+
+
+def register(tree):
+    admin = app_commands.default_permissions(manage_guild=True)
+
+    @tree.command(name="createbracket", description="(Admin) Create a randomised knockout bracket")
+    @app_commands.describe(name="Tournament name", points="Ballon d'Or points for the winner")
+    @app_commands.guild_only()
+    @admin
+    async def createbracket(i: discord.Interaction, name: app_commands.Range[str, 1, 40],
+                            points: app_commands.Range[int, 1, 200] = 10):
+        if not B.is_admin(i):
+            return await B.deny(i)
+        if get_bracket(i.guild.id, name):
+            return await i.response.send_message("A bracket with that name already exists.", ephemeral=True)
+        await i.response.send_message("Choose the teams:", view=TeamPicker(i.user.id, name, points), ephemeral=True)
+
+    @tree.command(name="bracketwinner", description="(Admin) Set who won a bracket match")
+    @app_commands.autocomplete(name=bracket_names)
+    @app_commands.guild_only()
+    @admin
+    async def bracketwinner(i: discord.Interaction, name: str, winner: discord.Role):
+        if not B.is_admin(i):
+            return await B.deny(i)
+        b = get_bracket(i.guild.id, name)
+        if not b:
+            return await i.response.send_message("No bracket with that name.", ephemeral=True)
+        rounds = json.loads(b["rounds"])
+        spot = next(((r, m) for r, rnd in enumerate(rounds) for m, x in enumerate(rnd)
+                     if x[2] is None and x[0] and x[1] and winner.id in x[:2]), None)
+        if not spot:
+            return await i.response.send_message("That team has no match waiting for a result.", ephemeral=True)
+        advance(rounds, *spot, winner.id)
+        B.ex("UPDATE brackets SET rounds=? WHERE id=?", (json.dumps(rounds), b["id"]))
+        note = None
+        if rounds[-1][0][2]:
+            added = award_trophy(i.guild.id, winner.id, B.get_season(i.guild.id), b["name"], b["points"])
+            note = f"🏆 {winner.mention} wins **{b['name']}**!" + (" Trophy recorded." if added else "")
+        emb, file = bracket_message(i.guild, b["name"], rounds, b["points"])
+        await i.response.send_message(content=note, embed=emb, file=file)
+
+    @tree.command(name="bracket", description="Show a bracket")
+    @app_commands.autocomplete(name=bracket_names)
+    @app_commands.guild_only()
+    async def bracket(i: discord.Interaction, name: str):
+        b = get_bracket(i.guild.id, name)
+        if not b:
+            return await i.response.send_message("No bracket with that name.", ephemeral=True)
+        emb, file = bracket_message(i.guild, b["name"], json.loads(b["rounds"]), b["points"])
+        await i.response.send_message(embed=emb, file=file)
+
+    @tree.command(name="deletebracket", description="(Admin) Delete a bracket")
+    @app_commands.autocomplete(name=bracket_names)
+    @app_commands.guild_only()
+    @admin
+    async def deletebracket(i: discord.Interaction, name: str):
+        if not B.is_admin(i):
+            return await B.deny(i)
+        cur = B.ex("DELETE FROM brackets WHERE guild_id=? AND name=? COLLATE NOCASE", (i.guild.id, name))
+        await i.response.send_message("🗑️ Deleted." if cur.rowcount else "No bracket with that name.", ephemeral=True)
+
+    @tree.command(name="stats", description="A club's prediction stats (default: your own)")
+    @app_commands.guild_only()
+    async def stats(i: discord.Interaction, club: discord.Role = None):
+        c = B.registered_club(i.guild.id, club.id) if club else B.member_club(i.user)
+        if not c:
+            return await i.response.send_message("Pick a registered club.", ephemeral=True)
+        gid, rid = i.guild.id, c["role_id"]
+        s = club_card_stats(gid, rid)
+        hist = matchday_history(gid, rid)
+        run = best_run = 0
+        for h in hist:
+            run = run + 1 if h[0] > 0 else 0
+            best_run = max(best_run, run)
+        change = form_change(hist)
+        arrow = "" if change is None else (" ▲" if change > 0 else " ▼" if change < 0 else "")
+        emb = discord.Embed(title=f"📊 {c['code']} stats{arrow}", description=f"<@&{rid}>", color=0x3498DB)
+        for label, key in (("Accuracy", "ACC"), ("Spot-on rate", "SPT"), ("Boldness", "BLD"),
+                           ("Consistency", "CON"), ("Clutch", "CLT"), ("Form", "FRM")):
+            v = s[key]
+            bar = "▱" * 10 if v is None else "▰" * round(v / 10) + "▱" * (10 - round(v / 10))
+            emb.add_field(name=label, value=f"{bar} {show(v)}")
+        if hist:
+            best = max(hist, key=lambda h: h[0])
+            emb.add_field(name="Best matchday", value=f"{best[0]} pts · {best[2]}")
+            emb.add_field(name="Longest scoring run", value=f"{best_run} matchdays")
+        if len(hist) > 1:
+            prev, cur = max(zip(hist, hist[1:]), key=lambda p: abs(p[1][0] - p[0][0]))
+            emb.add_field(name="Biggest swing", value=f"{cur[0] - prev[0]:+} pts · {cur[2]}")
+        await i.response.send_message(embed=emb)
+
+    @tree.command(name="leaders", description="Top predictors, most accurate, boldest and most improved")
+    @app_commands.guild_only()
+    async def leaders(i: discord.Interaction):
+        gid = i.guild.id
+        rows = finished_picks(gid, B.get_season(gid))
+        start = datetime.now(B.TZ).replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
+        month = [r for r in rows if r["kickoff"] >= start]
+        points, correct, total, bold, seen = Counter(), Counter(), Counter(), Counter(), Counter()
+        for r in month:
+            points[r["user_id"]] += r["points"]
+        for r in rows:
+            total[r["role_id"]] += 1
+            correct[r["role_id"]] += r["correct"]
+            if r["bold"] is not None:
+                seen[r["role_id"]] += 1
+                bold[r["role_id"]] += r["bold"]
+        acc = {k: pct(correct[k], n) for k, n in total.items() if n >= 3}
+        bld = {k: pct(bold[k], n) for k, n in seen.items() if n >= 3}
+        imp = {c["role_id"]: form_change(matchday_history(gid, c["role_id"], B.get_season(gid)))
+               for c in B.q("SELECT role_id FROM clubs WHERE guild_id=?", (gid,))}
+        imp = {k: round(v, 1) for k, v in imp.items() if v is not None and v > 0}
+
+        def top(data, mention, fmt):
+            best = sorted(data.items(), key=lambda kv: -kv[1])[:3]
+            return "\n".join(f"**{n}.** <{mention}{k}> — {fmt.format(v)}" for n, (k, v) in enumerate(best, 1)) or "*Not enough data yet.*"
+
+        emb = discord.Embed(title=f"📈 {B.LEAGUE_NAME} LEADERS", color=0x2ECC71)
+        emb.add_field(name="Top predictors this month", value=top(points, "@", "{} pts"), inline=False)
+        emb.add_field(name="Most accurate (season)", value=top(acc, "@&", "{}%"), inline=False)
+        emb.add_field(name="Boldest (season)", value=top(bld, "@&", "{}%"), inline=False)
+        emb.add_field(name="Most improved", value=top(imp, "@&", "+{} pts per matchday"), inline=False)
+        await i.response.send_message(embed=emb)
+
+
+def setup(bot_module):
+    global B
+    B = bot_module
+
+    old_init = B.init_db
+    def init_db():
+        old_init()
+        B.con.execute("""CREATE TABLE IF NOT EXISTS brackets(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL,
+            points INTEGER NOT NULL, rounds TEXT NOT NULL)""")
+        B.con.commit()
+    B.init_db = init_db
+    init_db()
+
+    B.ballon_rows, B.ballon_embed = ballon_rows, ballon_embed
+
+    old_finish = B.finish_season
+    async def finish_season(i, season):
+        # league / UCL / NL champions get their trophy automatically, before the Ballon d'Or is posted
+        for comp in B.COMPS:
+            if B.q1("SELECT 1 FROM matchdays WHERE guild_id=? AND competition=? AND season=? AND status='done'",
+                    (i.guild.id, comp, season)):
+                table = B.standings(i.guild.id, comp, season)
+                if table:
+                    name, points = B.TROPHY_PRESETS[comp]
+                    award_trophy(i.guild.id, table[0]["role_id"], season, name, points)
+        return await old_finish(i, season)
+    B.finish_season = finish_season
+
+    old_motm = B.post_motm
+    async def post_motm(i, comp, md, *args):
+        note = await old_motm(i, comp, md, *args)
+        try:
+            extra = await post_totw(i, comp, md)
+        except Exception:
+            log.exception("Team of the Week failed")
+            extra = "❌ Team of the Week failed (see bot log)"
+        return "\n".join(x for x in (note, extra) if x)
+    B.post_motm = post_motm
+
+    register(B.tree)
+
+
+import sys
+setup(sys.modules[__name__])
 if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("Set DISCORD_TOKEN in your .env file first.")
