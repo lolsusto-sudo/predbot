@@ -2121,6 +2121,8 @@ import sys
 setup(sys.modules[__name__])
 import club_extras
 club_extras.setup(sys.modules[__name__])
+import h2h_league
+h2h_league.setup(sys.modules[__name__])
 if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("Set DISCORD_TOKEN in your .env file first.")
