@@ -140,7 +140,8 @@ def setup(bot_module):
         rows = []
         for n, r in enumerate(table, 1):
             pd = f"{r['pd']:+}" if r["pd"] else "0"
-            rows.append(f"`{n}. {r['pts']:>3} PTS {pd:>4} PD {r['w']:>2}W {r['d']:>2}D {r['l']:>2}L` <@&{r['role_id']}>")
+            rows.append(f"{B.rank_icon(n)} <@&{r['role_id']}> — **{r['pts']} PTS**\n"
+                        f"-# {pd} PD  •  {r['w']} Wins  •  {r['d']} Draws  •  {r['l']} Losses")
         return "\n".join(lines[:3] + rows + lines[-2:])
     B.table_text = table_text
 
