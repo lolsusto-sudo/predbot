@@ -15,7 +15,7 @@ import club_extras
 B = None
 
 # Ballon d'Or weights
-PER_TROPHY = 5        # extra points for each trophy won, on top of the trophy's own points
+PER_TROPHY = 0        # extra points for each trophy won, on top of the trophy's own points
 ACC_PER_POINT = 10    # 10% accuracy = 1 point
 
 TEAMS = {"D": "DUBAI", "A": "AURA", "J": "JEET FC", "F": "FORAMEN MAGNIUM", "V": "VFC",
@@ -78,13 +78,14 @@ def scores_of(matchday_id):
 
 def h2h_table(guild_id, season):
     roles = team_roles(guild_id)
+    names = {rid: TEAMS[k].replace("FORAMEN MAGNIUM", "FORAMEN") for k, rid in roles.items()}
     table = {}
     for rid in roles.values():
         code = B.registered_club(guild_id, rid)["code"]
         adj = B.q1("""SELECT COALESCE(SUM(points), 0) n FROM adjustments
                       WHERE guild_id=? AND role_id=? AND competition='league' AND season=?""",
                    (guild_id, rid, season))["n"]   # /addpoints and /removepoints change table points
-        table[rid] = dict(role_id=rid, code=code, pts=adj, so=0, p=0, w=0, d=0, l=0, pf=0, pa=0, pd=0)
+        table[rid] = dict(role_id=rid, code=code, name=names[rid], pts=adj, so=0, p=0, w=0, d=0, l=0, pf=0, pa=0, pd=0)
     for md in B.q("""SELECT id, number FROM matchdays WHERE guild_id=? AND competition='league'
                      AND season=? AND status='done'""", (guild_id, season)):
         if not 1 <= md["number"] <= len(SCHEDULE):
@@ -136,9 +137,11 @@ def setup(bot_module):
         if not (table and "w" in table[0].keys()):
             return re.sub(r" \| \d+ SO", "", text)
         lines = text.split("\n")
-        rows = [f"{n}. <@&{r['role_id']}> | {r['pts']} PTS | {f'{r["pd"]:+}' if r['pd'] else 0} PD | "
-                f"{r['w']} Wins | {r['d']} Draws | {r['l']} Loses |" for n, r in enumerate(table, 1)]
-        return "\n".join(lines[:3] + rows + lines[-2:])
+        grid = [f"{'#':<2} {'TEAM':<13} {'PTS':>3} {'PD':>4} {'W':>2} {'D':>2} {'L':>2}", "─" * 33]
+        for n, r in enumerate(table, 1):
+            pd = f"{r['pd']:+}" if r["pd"] else "0"
+            grid.append(f"{n:<2} {r['name'][:13]:<13} {r['pts']:>3} {pd:>4} {r['w']:>2} {r['d']:>2} {r['l']:>2}")
+        return "\n".join(lines[:2] + ["```", *grid, "```", lines[-1]])
     B.table_text = table_text
 
     # ── Ballon d'Or: trophies, number of trophies, league points and accuracy
@@ -234,6 +237,29 @@ def setup(bot_module):
             await i.followup.send(await B.post_to(i, B.RESULT_CHANNELS["league"], "Head-to-head", embed=embed),
                                   ephemeral=True)
     B.ResultsModal.on_submit = on_results
+
+    # ── trophy points: League 20, UCL 15, NL 10, Other = whatever you type
+    B.TROPHY_PRESETS.update(league=("League Title", 20), ucl=("Champions League", 15),
+                            nl=("Nations League", 10), other=("Trophy", 0))
+    old_addtrophy = B.tree.get_command("addtrophy").callback
+    B.tree.remove_command("addtrophy")
+
+    @B.tree.command(name="addtrophy", description="(Admin) Record a trophy for a player")
+    @app_commands.describe(player="Who won it", kind="Trophy type", name="Custom trophy name",
+                           points="Needed for Other (also overrides the default)", season="Default: current season")
+    @app_commands.choices(kind=[app_commands.Choice(name=n, value=k) for n, k in
+                                (("League (20 pts)", "league"), ("UCL (15 pts)", "ucl"),
+                                 ("NL (10 pts)", "nl"), ("Other (custom points)", "other"))])
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    async def addtrophy(i: discord.Interaction, player: discord.Member, kind: str = "league", name: str = None,
+                        points: app_commands.Range[int, 1, 200] = None,
+                        season: app_commands.Range[int, 1, 999] = None):
+        if not B.is_admin(i):
+            return await B.deny(i)
+        if kind == "other" and not points:
+            return await i.response.send_message("Type the amount in the `points` option.", ephemeral=True)
+        await old_addtrophy(i, player, kind, name, points, season)
 
     # ── commands
     @B.tree.command(name="setteam", description="(Admin) Link a fixture-list team to its club role")
