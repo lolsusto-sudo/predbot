@@ -14,6 +14,10 @@ import club_extras
 
 B = None
 
+# Ballon d'Or weights
+PER_TROPHY = 5        # extra points for each trophy won, on top of the trophy's own points
+ACC_PER_POINT = 10    # 10% accuracy = 1 point
+
 TEAMS = {"D": "DUBAI", "A": "AURA", "J": "JEET FC", "F": "FORAMEN MAGNIUM", "V": "VFC",
          "R": "RSA", "E": "VELVYNE", "P": "PUTA BARCA FC"}
 
@@ -132,22 +136,39 @@ def setup(bot_module):
         if not (table and "w" in table[0].keys()):
             return re.sub(r" \| \d+ SO", "", text)
         lines = text.split("\n")
-        rows = [f"{B.rank_icon(n)} <@&{r['role_id']}> — **{r['pts']} pts** · P{r['p']} W{r['w']} D{r['d']} L{r['l']} "
-                f"· {r['pf']}-{r['pa']} ({r['pd']:+})" for n, r in enumerate(table, 1)]
+        rows = [f"{n}. <@&{r['role_id']}> | {r['pts']} PTS | {f'{r["pd"]:+}' if r['pd'] else 0} PD | "
+                f"{r['w']} Wins | {r['d']} Draws | {r['l']} Loses |" for n, r in enumerate(table, 1)]
         return "\n".join(lines[:3] + rows + lines[-2:])
     B.table_text = table_text
 
-    # ── Ballon d'Or: trophies only
+    # ── Ballon d'Or: trophies, number of trophies, league points and accuracy
     def ballon_rows(guild_id, season):
-        rows = [{"uid": uid, "pts": s["trophy"], "n": s["trophies"]}
-                for uid, s in B.player_stats(guild_id, season).items() if s["trophy"] > 0]
-        return sorted(rows, key=lambda r: (-r["pts"], -r["n"], r["uid"]))
+        stats = B.player_stats(guild_id, season)
+        table = {r["role_id"]: r["pts"] for r in B.standings(guild_id, "league", season)}
+        picks = B.finished_picks(guild_id, season)
+        clubs = {}   # president -> club (league points and accuracy are the club's)
+        for c in B.q("SELECT role_id, president_id FROM clubs WHERE guild_id=? ORDER BY code", (guild_id,)):
+            if c["president_id"]:
+                clubs.setdefault(c["president_id"], c["role_id"])
+        rows = []
+        for uid in set(stats) | set(clubs):
+            s = stats.get(uid, {})
+            trophy, n = s.get("trophy", 0), s.get("trophies", 0)
+            league, acc = 0, 0
+            if uid in clubs:
+                league = table.get(clubs[uid], 0)
+                acc = B.club_card_stats(guild_id, clubs[uid], season, picks)["ACC"] or 0
+            total = trophy + n * PER_TROPHY + league + round(acc / ACC_PER_POINT)
+            if total > 0:
+                rows.append(dict(uid=uid, pts=total, trophy=trophy, n=n, league=league, acc=acc))
+        return sorted(rows, key=lambda r: (-r["pts"], -r["n"], -r["league"], -r["acc"], r["uid"]))
 
     def ballon_embed(guild_id, season, final=False):
-        lines = [f"**{n}.** <@{r['uid']}> — **{r['pts']} pts** · 🏆 {r['n']} won"
+        lines = [f"**{n}.** <@{r['uid']}> — **{r['pts']} pts**\n└ 🏆 {r['n']} trophies ({r['trophy']} pts) · "
+                 f"⚽ {r['league']} league pts · 🎯 {r['acc']}% accuracy"
                  for n, r in enumerate(ballon_rows(guild_id, season)[:10], 1)]
         return discord.Embed(title=f"🏆 {B.LEAGUE_NAME} Season {season} — Ballon d'Or {'FINAL ' if final else ''}Top 10",
-                             description="\n".join(lines) or "*No trophies yet.*", color=0xF1C40F)
+                             description="\n".join(lines) or "*No points yet.*", color=0xF1C40F)
     B.ballon_rows, B.ballon_embed = ballon_rows, ballon_embed
 
     # ── remove spot-on sections from posts
