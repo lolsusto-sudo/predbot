@@ -282,3 +282,45 @@ def setup(bot_module):
     async def fixtures(i: discord.Interaction, matchday: app_commands.Range[int, 1, 28]):
         await i.response.send_message(embed=fixtures_embed(i.guild.id, matchday),
                                       allowed_mentions=discord.AllowedMentions.none())
+
+    @B.tree.command(name="myfixtures", description="See who your club plays and when")
+    @app_commands.describe(club="Another club (default: your own)")
+    @app_commands.guild_only()
+    async def myfixtures(i: discord.Interaction, club: discord.Role = None):
+        gid = i.guild.id
+        mine = B.registered_club(gid, club.id) if club else B.member_club(i.user)
+        roles = team_roles(gid)
+        letter = next((k for k, rid in roles.items() if mine and rid == mine["role_id"]), None)
+        if not letter:
+            return await i.response.send_message("That club isn't in the head-to-head league (see /setteam).",
+                                                 ephemeral=True)
+        season = B.get_season(gid)
+        posted = {m["number"]: m for m in B.q(
+            """SELECT * FROM matchdays WHERE guild_id=? AND competition='league' AND season=?
+               AND status!='cancelled' ORDER BY id""", (gid, season))}
+        played, upcoming, next_up = [], [], None
+        for number, pairs in enumerate(SCHEDULE, 1):
+            pair = next(p for p in pairs if letter in p)
+            other = pair[1] if pair[0] == letter else pair[0]
+            md = posted.get(number)
+            if md and md["status"] == "done":
+                scores = scores_of(md["id"])
+                a, b = scores.get(roles[letter], 0), scores.get(roles[other], 0)
+                result = "W" if a > b else "L" if a < b else "D"
+                played.append(f"MD{number} · {TEAMS[other]} · {a}-{b} {result}")
+                continue
+            when = "date not set yet"
+            if md:
+                first = B.q1("SELECT MIN(kickoff) k FROM matches WHERE matchday_id=?", (md["id"],))["k"]
+                when = f"<t:{first}:F> · locks <t:{first - B.DEADLINE_MIN * 60}:R>"
+            if next_up is None:
+                next_up = f"**Matchday {number} vs <@&{roles[other]}>**\n{when}"
+            else:
+                upcoming.append(f"MD{number} · {TEAMS[other]}")
+        emb = discord.Embed(title=f"📅 {TEAMS[letter]} • Fixtures", color=0x2ECC71,
+                            description=next_up or "Season complete.")
+        if upcoming:
+            emb.add_field(name="Coming up", value="\n".join(upcoming)[:1024], inline=False)
+        if played:
+            emb.add_field(name="Last results", value="\n".join(played[-5:]), inline=False)
+        await i.response.send_message(embed=emb, ephemeral=True)
