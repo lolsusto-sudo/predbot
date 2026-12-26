@@ -137,11 +137,11 @@ def setup(bot_module):
         if not (table and "w" in table[0].keys()):
             return re.sub(r" \| \d+ SO", "", text)
         lines = text.split("\n")
-        grid = [f"{'#':<2} {'TEAM':<13} {'PTS':>3} {'PD':>4} {'W':>2} {'D':>2} {'L':>2}", "─" * 33]
+        rows = []
         for n, r in enumerate(table, 1):
             pd = f"{r['pd']:+}" if r["pd"] else "0"
-            grid.append(f"{n:<2} {r['name'][:13]:<13} {r['pts']:>3} {pd:>4} {r['w']:>2} {r['d']:>2} {r['l']:>2}")
-        return "\n".join(lines[:2] + ["```", *grid, "```", lines[-1]])
+            rows.append(f"`{n}. {r['pts']:>3} PTS {pd:>4} PD {r['w']:>2}W {r['d']:>2}D {r['l']:>2}L` <@&{r['role_id']}>")
+        return "\n".join(lines[:3] + rows + lines[-2:])
     B.table_text = table_text
 
     # ── Ballon d'Or: trophies, number of trophies, league points and accuracy
@@ -186,6 +186,8 @@ def setup(bot_module):
                 for n, f in enumerate(emb.fields):
                     emb.set_field_at(n, name=f.name, value=f.value.replace(" ⭐", "").replace("⭐", ""), inline=f.inline)
                 emb.set_footer(text=f"{B.LEAGUE_NAME} ENGINE")
+        if (label == "League table" or label.endswith("final table")) and " PTS " in kw.get("content", ""):
+            kw["allowed_mentions"] = discord.AllowedMentions(roles=True, users=False, everyone=False)
         return await old_post(i, name, label, **kw)
     B.post_to = post_to
 
@@ -324,3 +326,18 @@ def setup(bot_module):
         if played:
             emb.add_field(name="Last results", value="\n".join(played[-5:]), inline=False)
         await i.response.send_message(embed=emb, ephemeral=True)
+
+    # /standings: pings the clubs when an admin runs it
+    B.tree.remove_command("standings")
+
+    @B.tree.command(name="standings", description="Show the current table")
+    @app_commands.choices(competition=B.COMP_CHOICES)
+    @app_commands.guild_only()
+    async def standings_cmd(i: discord.Interaction, competition: str = "league"):
+        gid, season = i.guild.id, B.get_season(i.guild.id)
+        last = B.q1("""SELECT MAX(number) n FROM matchdays WHERE guild_id=? AND competition=? AND season=?
+                       AND status='done'""", (gid, competition, season))["n"]
+        text = B.table_text(competition, season, B.standings(gid, competition, season), last)
+        ping = competition == "league" and active(gid) and B.is_admin(i)
+        await i.response.send_message(text, allowed_mentions=discord.AllowedMentions(
+            roles=ping, users=False, everyone=False))
