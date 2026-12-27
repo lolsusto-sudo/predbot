@@ -1,134 +1,18 @@
-"""APL add-on: matchday results in every club chat + the six-stat player card.
+"""APL add-on: matchday results in every club chat + Points / Spot-ons / Trophies on every card.
 
 Hook it up in bot.py, just above `if __name__ == "__main__":`
 
     import club_extras
     club_extras.setup(sys.modules[__name__])
 """
-import io
 import logging
-import random
 from datetime import datetime
 
 import discord
 from discord import app_commands
-from PIL import Image, ImageDraw, ImageFilter, ImageOps
-
-import cards
 
 log = logging.getLogger("predbot")
 B = None  # the running bot.py module
-
-STAT_KEYS = ("ACC", "BLD", "CON", "SPT", "CLT", "FRM")   # first 3 = left column, last 3 = right
-
-
-# ───────────── PLAYER CARD ─────────────
-def render_card(name, club, ovr, avatar_bytes=None, subtitle="", stats=None, motm=False,
-                league="APL", trend=None):
-    """Return a PNG BytesIO. stats = six (label, value) pairs. trend > 0 green arrow, < 0 red arrow."""
-    C, S = cards, cards.S
-    W, H = C.W, C.H
-    key = C.theme_key(ovr)
-    th = C.THEMES[key]
-    w, h = W * S, H * S
-    hz = int(th["horizon"] * S)
-    text, accent, shadow = th["text"], th["accent"], th["shadow"]
-
-    pts = [(x * S, y * S) for x, y in C._shield(th["shape"])]
-    mask = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(mask).polygon(pts, fill=255)
-    img = C._BACKGROUNDS[key](w, h, hz, random.Random(7))
-
-    for d0, d1, colour in th["bands"]:
-        band = C._stroke(pts, 2 * d1 * S, (w, h))
-        if d0:
-            band = C.ImageChops.subtract(band, C._stroke(pts, 2 * d0 * S, (w, h)))
-        img.paste(colour, (0, 0), C.ImageChops.multiply(band, mask))
-
-    # avatar
-    cx, cy, r = 268, 196, 98
-    D = int(2 * r * S)
-    box = (int((cx - r) * S), int((cy - r) * S))
-    sh = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(sh).ellipse((box[0], box[1] + 10 * S, box[0] + D, box[1] + D + 10 * S), fill=150)
-    img.paste((0, 0, 0), (0, 0), sh.filter(ImageFilter.GaussianBlur(10 * S)))
-    av = None
-    if avatar_bytes:
-        try:
-            av = ImageOps.fit(Image.open(io.BytesIO(avatar_bytes)).convert("RGB"), (D, D), Image.LANCZOS)
-        except Exception:
-            av = None
-    if av is None:
-        av = Image.new("RGB", (D, D), accent)
-        ImageDraw.Draw(av).text((D // 2, D // 2), C.clean_name(name)[:1].upper(), font=C._font(90 * S),
-                                fill=th["ring_in"], anchor="mm")
-    circle = Image.new("L", (D, D), 0)
-    ImageDraw.Draw(circle).ellipse((0, 0, D - 1, D - 1), fill=255)
-    img.paste(av, box, circle)
-
-    d = ImageDraw.Draw(img, "RGBA")
-    d.ellipse((box[0], box[1], box[0] + D, box[1] + D), outline=th["ring"], width=5 * S)
-    d.ellipse((box[0] + 5 * S, box[1] + 5 * S, box[0] + D - 5 * S, box[1] + D - 5 * S),
-              outline=th["ring_in"], width=2 * S)
-
-    # left column: rating, OVR + form arrow, club code
-    lx = 104
-    C._text(d, lx, 124, str(ovr), 66, text, shadow)
-    C._text(d, lx - 8 if trend else lx, 164, "OVR", 15, accent)
-    if trend:
-        ax, ay = lx + 18, 164
-        if trend > 0:
-            tri, colour = [(ax - 7, ay + 5), (ax + 7, ay + 5), (ax, ay - 7)], (30, 190, 90, 255)
-        else:
-            tri, colour = [(ax - 7, ay - 5), (ax + 7, ay - 5), (ax, ay + 7)], (222, 62, 52, 255)
-        d.polygon([(x * S, y * S) for x, y in tri], fill=colour)
-    C._hline(d, lx - 38, lx + 38, 181, text)
-    code = C.clean_name(club, "").upper()[:6]
-    C._text(d, lx, 207, code, C._fit(code, 78, 27), text, shadow)
-    C._hline(d, lx - 38, lx + 38, 233, text)
-
-    # name
-    nm = C.clean_name(name).upper()
-    C._text(d, W / 2, 347, nm, C._fit(nm, 330, 42), text, shadow)
-    C._hline(d, 70, W - 70, 372, text)
-
-    # subtitle / MOTM pill
-    label = "MAN OF THE MATCH" if motm else subtitle
-    if label:
-        f = C._font(15 * S)
-        tw = d.textlength(label, font=f)
-        if motm:
-            pad = 16 * S
-            d.rounded_rectangle((W / 2 * S - tw / 2 - pad, 382 * S, W / 2 * S + tw / 2 + pad, 408 * S),
-                                radius=13 * S, fill=accent + (255,))
-            d.text((W / 2 * S, 395 * S), label, font=f, fill=th["pill_text"] + (255,), anchor="mm")
-        else:
-            C._text(d, W / 2, 395, label, 15, accent)
-
-    # two columns of three stats
-    stats = (stats or [])[:6]
-    if stats:
-        top = 438 if label else 428
-        for n, (lab, val) in enumerate(stats):
-            value_right = 143 if n < 3 else 295
-            y = top + 32 * (n % 3)
-            C._text(d, value_right, y, "--" if val is None else str(val), 30, text, shadow, anchor="rm")
-            C._text(d, value_right + 7, y + 1, lab.upper(), 14, accent, anchor="lm")
-        d.line((W / 2 * S, (top - 14) * S, W / 2 * S, (top + 78) * S), fill=tuple(text) + (110,), width=S)
-
-    # league name
-    C._hline(d, W / 2 - 34, W / 2 + 34, 530, text, 170, 1.4)
-    lg = C.clean_name(league, "").upper()
-    C._text(d, W / 2, 556, lg, C._fit(lg, 150, 22), text, shadow)
-
-    out = img.convert("RGBA")
-    out.putalpha(mask)
-    out = out.resize((int(W * C.OUT), int(H * C.OUT)), Image.LANCZOS)
-    buf = io.BytesIO()
-    out.save(buf, "PNG")
-    buf.seek(0)
-    return buf
-
 
 # ───────────── CLUB CHAT RESULTS ─────────────
 def chat_of(guild, role_id):
@@ -186,17 +70,18 @@ async def send_club_results(guild, md):
 def setup(bot_module):
     global B
     B = bot_module
-    cards.render_card = render_card
-
+    # every card (player card, Man of the Match, Team of the Week) shows the same three stats
     old_card_file = B.make_card_file
     async def make_card_file(guild, uid, club_code, ovr, **kw):
-        club = B.q1("SELECT role_id FROM clubs WHERE guild_id=? AND code=?", (guild.id, club_code))
-        values, trend = {}, None
-        if club:
-            values = B.club_card_stats(guild.id, club["role_id"])
-            trend = B.form_change(B.matchday_history(guild.id, club["role_id"]))
-        kw["stats"] = [(k, values.get(k)) for k in STAT_KEYS]
-        return await old_card_file(guild, uid, club_code, ovr, trend=trend, **kw)
+        if "stats" not in kw:
+            club = B.q1("SELECT role_id FROM clubs WHERE guild_id=? AND code=?", (guild.id, club_code))
+            now, career = {}, {}
+            if club:
+                now = B.club_stats_all(guild.id, B.get_season(guild.id)).get(club["role_id"], {})
+                career = B.club_stats_all(guild.id).get(club["role_id"], {})
+            kw["stats"] = [("Points", now.get("league", 0) + now.get("tourn", 0)), ("Spot-ons", now.get("so", 0)),
+                           ("Trophies", career.get("trophies", 0))]
+        return await old_card_file(guild, uid, club_code, ovr, **kw)
     B.make_card_file = make_card_file
 
     old_submit = B.ResultsModal.on_submit
