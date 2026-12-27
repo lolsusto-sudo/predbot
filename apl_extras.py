@@ -213,6 +213,10 @@ LOGOS = {
 def setup(bot_module):
     global B
     B = bot_module
+    # ratings: climb about twice as fast, and drop more easily
+    B.RATING_SCALE = 500                  # was 1000 (smaller = faster upgrades)
+    B.FORM_DROP_CHANCE = 0.8              # was 0.5
+    B.FORM_MILD, B.FORM_DEEP = 0.75, 0.50   # was 0.60 and 0.35 (-1 and -2 overall)
     W.CSS += CSS
     render = W.page
     def page(path, title, body):
