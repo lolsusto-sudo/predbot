@@ -22,17 +22,18 @@ def boot_rows(gid, season):
 
 
 async def top_ten(g, rows, extra, key):
-    top, rest = "", []
+    """Big 2-1-3 podium boxes, then places 4 to 10 as a list."""
+    boxes, lines = "", ""
     for n, r in enumerate(rows[:10], 1):
         name, avatar = await W.person(g, r["uid"])
+        club = B.q1("SELECT role_id FROM clubs WHERE guild_id=? AND president_id=? ORDER BY code", (g.id, r["uid"]))
+        link = f' href="/club/{club["role_id"]}"' if club else ""
         if n <= 3:
-            card = W.mcard(g, r["uid"], name, avatar, (("Points", r["pts"]), (extra, r[key])))
-            top += f'<div class="s{n}">{card}<div class="step">{n}</div></div>'
+            boxes += (f'<a class="p{n}"{link}><strong>{n}</strong><img src="{W.e(avatar)}" alt=""><span>{W.e(name)}</span>'
+                      f'<b>{r["pts"]} pts</b><small>{extra}: {r[key]}</small></a>')
         else:
-            rest.append((n, W.e(name), r[key], f"<b>{r['pts']}</b>"))
-    if not top:
-        return "<p>No points yet.</p>"
-    return f'<div class="stage">{top}</div>' + (W.table(("#", "Player", extra, "Points"), rest) if rest else "")
+            lines += f'<a class="row"{link}><strong>{n}</strong><span>{W.e(name)}</span><small>{extra}: {r[key]}</small><b>{r["pts"]} pts</b></a>'
+    return f'<div class="pod">{boxes}</div>{lines}' if boxes else "<p>No points yet.</p>"
 
 
 async def ballon(request):
@@ -67,13 +68,22 @@ async def cards_page(request):
 
 
 CSS = """
-.stage{display:flex;justify-content:center;align-items:flex-end;gap:12px;margin-bottom:28px}
-.stage>div{flex:1;max-width:230px;min-width:0}.stage .s1{order:2}.stage .s2{order:1}.stage .s3{order:3}
-.step{display:grid;place-items:center;height:50px;margin-top:8px;border-radius:8px 8px 0 0;font:italic 700 2.6rem 'Barlow Condensed',sans-serif;color:#171100;background:linear-gradient(#e0a066,#8a5325)}
-.s1 .step{height:110px;background:linear-gradient(#fff3b0,#a97c12)}.s2 .step{height:75px;background:linear-gradient(#f2f5f8,#8b96a1)}
-.s2 .card{border-color:#cfd6dd}.s3 .card{border-color:#c98245}
-@media(max-width:600px){.stage{flex-direction:column;align-items:center}.stage>div{order:0!important;flex:none;width:230px}}
+.pod{display:flex;justify-content:center;align-items:flex-end;gap:8px;margin-bottom:24px}
+.pod a{flex:1;min-width:0;max-width:250px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:12px 6px;text-align:center;overflow-wrap:anywhere;background:linear-gradient(#2a2208,#0a0b08);border:3px solid var(--gold);border-radius:10px 10px 0 0}
+.pod .p1{order:2;min-height:370px}.pod .p2{order:1;min-height:300px;border-color:#cfd6dd}.pod .p3{order:3;min-height:250px;border-color:#c98245}
+.pod strong{font:italic 700 3rem/1 'Barlow Condensed',sans-serif}.pod img{width:min(96px,80%);aspect-ratio:1;border-radius:50%;object-fit:cover}
+.pod b,.row b{color:var(--gold)}
+.row{display:flex;gap:12px;align-items:center;padding:12px 16px;margin-bottom:8px;background:var(--panel);border:1px solid var(--line);border-radius:8px}
+.row span{flex:1;min-width:0;overflow-wrap:anywhere}
 """
+
+
+def average(gid, rid):
+    """Average prediction points per matchday this season, all competitions."""
+    a = B.q1("""SELECT AVG(ms.points) a FROM matchday_scores ms JOIN matchdays d ON d.id=ms.matchday_id
+                WHERE d.guild_id=? AND ms.role_id=? AND d.season=? AND d.status='done'""",
+             (gid, rid, B.get_season(gid)))["a"]
+    return f"{a or 0:.1f}"
 
 
 def setup(bot_module):
@@ -82,6 +92,12 @@ def setup(bot_module):
     W.CSS += CSS
     W.NAV = W.NAV[:8] + (("/goldenboot", "Golden Boot"),) + W.NAV[8:]
     W.ballon, W.cards_page = ballon, cards_page
+
+    numbers = W.club_numbers
+    def club_numbers(g, rid):   # player page and compare page
+        rows = numbers(g, rid)
+        return rows[:1] + [("Avg points per matchday", average(g.id, rid))] + rows[1:]
+    W.club_numbers = club_numbers
 
     runner = web.AppRunner
     def app_runner(app, **kwargs):   # adds the new page just before the website starts
