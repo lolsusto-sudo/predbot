@@ -21,6 +21,13 @@ CURSOR = ("url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' wi
 
 PITCH = 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 1200 500\' preserveAspectRatio=\'xMidYMax slice\'%3E%3Cpath d=\'M240 0h45L-800 500H-1000z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M285 0h45L-600 500H-800z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M330 0h45L-400 500H-600z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M375 0h45L-200 500H-400z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M420 0h45L0 500H-200z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M465 0h45L200 500H0z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M510 0h45L400 500H200z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M555 0h45L600 500H400z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M600 0h45L800 500H600z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M645 0h45L1000 500H800z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M690 0h45L1200 500H1000z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M735 0h45L1400 500H1200z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M780 0h45L1600 500H1400z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M825 0h45L1800 500H1600z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M870 0h45L2000 500H1800z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M915 0h45L2200 500H2000z\' fill=\'%23155a2c\'/%3E%3Cg fill=\'none\' stroke=\'%23ffffff\' stroke-opacity=\'.35\' stroke-width=\'3\'%3E%3Cpath d=\'M300 30H900L1150 480H50zM172 260H1028\'/%3E%3Cellipse cx=\'600\' cy=\'260\' rx=\'150\' ry=\'60\'/%3E%3Cpath d=\'M500 30L470 110H730L700 30M360 480L400 390H800L840 480\'/%3E%3C/g%3E%3C/svg%3E")'
 
+INTRO = """<div id="intro" aria-hidden="true"><i></i><i></i><b>APL</b></div>
+<script>(function(){var d=document.getElementById('intro'),seen=false;
+try{seen=sessionStorage.getItem('intro');sessionStorage.setItem('intro','1')}catch(x){}
+if(seen){d.remove();return}
+document.documentElement.classList.add('first');d.onclick=function(){d.remove();document.documentElement.classList.remove('first')};
+d.addEventListener('animationend',function(ev){if(ev.animationName==='leave')d.remove()})})()</script>"""
+
 CSS = """
 :root{--gold:#f5c542;--line:#6b5518;--panel:#10130f;color-scheme:dark}
 *{box-sizing:border-box}body{margin:0;background:#050805;color:#fff;font:16px/1.5 Barlow,sans-serif}
@@ -63,7 +70,17 @@ summary{display:flex;justify-content:space-between;padding:10px 14px;font-weight
 .hero,main>*,.card,article{animation:in .5s ease both}.card:nth-child(2n),article:nth-child(2n){animation-delay:.1s}.card:nth-child(3n){animation-delay:.18s}
 .load{position:fixed;top:0;left:0;height:3px;width:100%;z-index:9;background:var(--gold);transform-origin:left;animation:load .7s ease forwards}
 @keyframes in{from{opacity:0;translate:0 14px}}@keyframes load{from{transform:scaleX(0)}80%{opacity:1}to{opacity:0}}
-@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.load{display:none}}
+#intro{position:fixed;inset:0;z-index:20;background:#000;display:grid;place-items:center;overflow:hidden;animation:leave .5s 1.8s forwards}
+#intro i{position:absolute;top:-25vmax;width:60vmax;height:60vmax;background:radial-gradient(circle,#fff 0,#fff6 12%,transparent 60%);opacity:0;animation:flicker 1s .2s forwards}
+#intro i:first-child{left:-25vmax}#intro i:nth-child(2){right:-25vmax;animation-delay:.45s}
+#intro b{font:italic 700 clamp(6rem,24vw,15rem) 'Barlow Condensed',sans-serif;padding:0 .1em;opacity:0;
+background:linear-gradient(110deg,#a97c12 35%,#fff8d0 50%,#a97c12 65%) 100% 0/300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;
+animation:appear .4s .8s forwards,shine 1s .9s forwards}
+@keyframes flicker{10%{opacity:.8}20%{opacity:.1}35%{opacity:.9}45%{opacity:.2}60%,100%{opacity:.75}}
+@keyframes appear{from{scale:.85}to{opacity:1;scale:1}}@keyframes shine{to{background-position:0 0}}
+@keyframes leave{to{opacity:0;visibility:hidden}}
+html.first .hero,html.first main>*,html.first .card,html.first article{animation-delay:1.9s}
+@media(prefers-reduced-motion:reduce){#intro{display:none}*{animation:none!important;transition:none!important}.load{display:none}}
 @media(pointer:fine){body,summary{cursor:CUR,auto}a,a *,summary,summary *{cursor:CUR,pointer}}
 """.replace("CUR", CURSOR).replace("PITCH", PITCH)
 
@@ -94,7 +111,7 @@ def page(path, title, body):
     return web.Response(content_type="text/html", text=f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · APL</title>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:ital,wght@0,700;1,700&display=swap" rel="stylesheet">
-<style>{CSS}</style><div class="load"></div><nav class="top">{links(NAV)}{join}</nav>
+<style>{CSS}</style>{INTRO}<div class="load"></div><nav class="top">{links(NAV)}{join}</nav>
 <header class="hero">{logo}<div><h1>Astrals <span>Prediction League</span></h1><div class="motto">PREDICT • COMPETE • WIN</div></div></header>
 <nav class="tabs">{links(NAV[1:4])}</nav><main><h2>{title}</h2>{body}</main></html>""")
 
