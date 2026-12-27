@@ -1,11 +1,13 @@
 """APL website. In bot.py, under h2h_league.setup(...):  import website / website.setup(sys.modules[__name__])
 Optional files next to this one: logo.png, stadium.jpg. Optional .env values: PORT, DISCORD_INVITE."""
-import html, json, os, time
+import html, io, json, os, time
 from datetime import datetime
 from pathlib import Path
 
 import discord
 from discord import app_commands
+from discord.ext import tasks
+from PIL import Image
 from aiohttp import web
 
 import h2h_league as H
@@ -224,23 +226,78 @@ def mcard(g, uid, name, avatar, stats):
             + "".join(f"<span><b>{v}</b>{k}</span>" for k, v in stats) + '</div><div class="foot">APL</div></div></a>')
 
 
+def weekly_top(g):
+    """Top 3 players by League points from matches kicked off in the past 7 days."""
+    league = {r["id"] for r in B.q("SELECT id FROM matchdays WHERE guild_id=? AND competition='league'", (g.id,))}
+    players, since = {}, time.time() - 7 * 86400
+    for p in B.finished_picks(g.id):
+        if p["md"] in league and p["kickoff"] >= since:
+            x = players.setdefault(p["user_id"], {"pts": 0, "so": 0, "role_id": p["role_id"]})
+            x["pts"] += p["points"]
+            x["so"] += p["so"]
+    top = sorted(players.items(), key=lambda x: (-x[1]["pts"], -x[1]["so"], x[0]))[:3]
+    return [t for t in top if t[1]["pts"] > 0]
+
+
 async def totw(request):
-    g, out, title = guild(), "", "Team of the Week"
-    md = g and B.q1("""SELECT * FROM matchdays WHERE guild_id=? AND competition='league' AND season=?
-                       AND status='done' ORDER BY id DESC LIMIT 1""", (g.id, B.get_season(g.id)))
-    if md:
-        title += f" • Matchday {md['number']}"
-        players = {}
-        for p in B.finished_picks(g.id):
-            if p["md"] == md["id"]:
-                x = players.setdefault(p["user_id"], [0, 0])
-                x[0] += p["points"]
-                x[1] += p["so"]
-        top = sorted(players.items(), key=lambda x: (-x[1][0], -x[1][1], x[0]))[:3]
-        for n, (uid, (pts, so)) in enumerate([t for t in top if t[1][0] > 0], 1):
-            name, avatar = await person(g, uid)
-            out += mcard(g, uid, name, avatar, (("Rank", n), ("Points", pts), ("Spot-ons", so)))
-    return page("/totw", title, f'<div class="grid">{out}</div>' if out else "<p>No Team of the Week yet.</p>")
+    g, out = guild(), ""
+    for n, (uid, p) in enumerate(weekly_top(g) if g else [], 1):
+        name, avatar = await person(g, uid)
+        out += mcard(g, uid, name, avatar, (("Rank", n), ("Points", p["pts"]), ("Spot-ons", p["so"])))
+    return page("/totw", "Team of the Week • past 7 days",
+                f'<div class="grid">{out}</div>' if out else "<p>No points in the past 7 days.</p>")
+
+
+async def send_weekly_totw(g):
+    """Sundays from 20:00 Polish time, once a week. Each winning club gets +1 overall."""
+    now = datetime.now(B.TZ)
+    key = "totw_week:%d-%d" % now.isocalendar()[:2]
+    channel = B.find_channel(g, B.MOTM_CHANNEL)
+    if now.weekday() != 6 or now.hour < 20 or not channel or B.q1(
+            "SELECT 1 FROM settings WHERE guild_id=? AND key=?", (g.id, key)):
+        return
+    top = weekly_top(g)
+    if not top:
+        return
+    B.set_setting(g.id, key, 1)
+    for rid in {p["role_id"] for _, p in top}:
+        if B.club_rating(g.id, rid) < B.RATING_MAX:
+            B.ex("INSERT OR REPLACE INTO club_ratings VALUES(?,?,?)", (g.id, rid, B.club_base(g.id, rid) + 1))
+    images, lines = [], []
+    for n, (uid, p) in enumerate(top, 1):
+        ovr = B.club_rating(g.id, p["role_id"])
+        club = B.registered_club(g.id, p["role_id"])
+        code = club["code"] if club else "APL"
+        file, _ = await B.make_card_file(g, uid, code, ovr)
+        im = Image.open(file.fp).convert("RGBA")
+        images.append(im.resize((round(im.width * 500 / im.height), 500)))
+        lines.append(f"{B.rank_icon(n)} <@{uid}> · {code} · **{p['pts']} pts** · {ovr} OVR")
+    sheet = Image.new("RGBA", (sum(i.width + 20 for i in images) + 20, 540), (24, 26, 32, 255))
+    x = 20
+    for im in images:
+        sheet.alpha_composite(im, (x, 20))
+        x += im.width + 20
+    buf = io.BytesIO()
+    sheet.save(buf, "PNG")
+    buf.seek(0)
+    emb = discord.Embed(title="⭐ TEAM OF THE WEEK • past 7 days", description="\n".join(lines), color=0xF5C542)
+    emb.set_image(url="attachment://totw.png")
+    await channel.send(embed=emb, file=discord.File(buf, filename="totw.png"))
+
+
+@tasks.loop(minutes=5)
+async def weekly_loop():
+    try:
+        g = guild()
+        if g:
+            await send_weekly_totw(g)
+    except Exception:
+        B.log.exception("Weekly TOTW failed")
+
+
+@weekly_loop.before_loop
+async def wait_ready():
+    await B.bot.wait_until_ready()
 
 
 async def ballon(request):
@@ -299,20 +356,12 @@ async def highlights(g):
                 WHERE d.guild_id=? AND d.status='open' AND m.kickoff>?""", (g.id, now + B.DEADLINE_MIN * 60))["k"]
     if k:
         out += f'<div class="count">Predictions lock in <b data-until="{k - B.DEADLINE_MIN * 60}"></b></div>'
-    md = B.q1("""SELECT id, number FROM matchdays WHERE guild_id=? AND competition='league' AND season=?
-                 AND status='done' ORDER BY id DESC LIMIT 1""", (g.id, B.get_season(g.id)))
-    if md:
-        score = {}
-        for p in B.finished_picks(g.id):
-            if p["md"] == md["id"]:
-                a, b = score.get(p["user_id"], (0, 0))
-                score[p["user_id"]] = (a + p["points"], b + p["so"])
-        if score:
-            uid, (pts, so) = max(score.items(), key=lambda x: x[1])
-            if pts:
-                name, avatar = await person(g, uid)
-                out += ('<h2 class="h">Player of the week</h2><div class="spot">'
-                        + mcard(g, uid, name, avatar, (("Points", pts), ("Spot-ons", so))) + "</div>")
+    top = weekly_top(g)
+    if top:
+        uid, p = top[0]
+        name, avatar = await person(g, uid)
+        out += ('<h2 class="h">Player of the week</h2><div class="spot">'
+                + mcard(g, uid, name, avatar, (("Points", p["pts"]), ("Spot-ons", p["so"]))) + "</div>")
     return out
 
 
@@ -412,9 +461,14 @@ def setup(bot_module):
         B.ex("INSERT INTO news(guild_id,title,body,created_at) VALUES(?,?,?,?)", (i.guild.id, title, text, int(time.time())))
         await i.response.send_message("✅ Posted to the website.", ephemeral=True)
 
+    async def no_matchday_totw(i, comp, md):   # TOTW is weekly now; MOTM still posts per matchday
+        return None
+    B.post_totw = no_matchday_totw
+
     old_hook = B.bot.setup_hook
     async def setup_hook():
         await old_hook()
+        weekly_loop.start()
         app = web.Application()
         app.add_routes([web.get("/", news), web.get("/news", news), web.get("/cards", cards_page),
                         web.get("/fixtures", fixtures), web.get("/leaderboard", leaderboard),
