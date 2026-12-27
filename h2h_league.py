@@ -5,6 +5,8 @@ In bot.py, under the two club_extras lines:
     import h2h_league
     h2h_league.setup(sys.modules[__name__])
 """
+import json
+import random
 import re
 
 import discord
@@ -69,31 +71,67 @@ def team_roles(guild_id):
             found[letter] = int(r["value"])
     return found
 
-def active(guild_id):
-    return len(set(team_roles(guild_id).values())) == len(TEAMS)
+def schedule_for(guild_id, season):
+    """[[(home_role_id, away_role_id), ...] per matchday], or None if the season has no head-to-head.
+    A /makeschedule schedule wins; otherwise the typed 8-team list is used once all 8 are linked."""
+    r = B.q1("SELECT value FROM settings WHERE guild_id=? AND key=?", (guild_id, f"schedule:{season}"))
+    if r:
+        return json.loads(r["value"])
+    roles = team_roles(guild_id)
+    if len(set(roles.values())) != len(TEAMS):
+        return None
+    return [[(roles[h], roles[a]) for h, a in day] for day in SCHEDULE]
+
+def pairs_of(guild_id, season, number):
+    schedule = schedule_for(guild_id, season)
+    return schedule[number - 1] if schedule and 1 <= number <= len(schedule) else []
+
+def name_of(guild_id, role_id):
+    guild = B.bot.get_guild(guild_id)
+    role = guild.get_role(role_id) if guild else None
+    club = B.registered_club(guild_id, role_id)
+    return role.name if role else club["code"] if club else "Unknown"
+
+def make_schedule(teams, times):
+    """Round robin: every pair meets `times` times. An odd number of clubs means one rests each matchday."""
+    ring = list(teams)
+    random.shuffle(ring)
+    if len(ring) % 2:
+        ring.append(None)
+    cycle = []
+    for _ in range(len(ring) - 1):
+        cycle.append([(ring[k], ring[-1 - k]) for k in range(len(ring) // 2)])
+        ring.insert(1, ring.pop())
+    days = []
+    for t in range(times):
+        for day in cycle:   # home and away swap every other time round
+            days.append([(b, a) if t % 2 else (a, b) for a, b in day if a is not None and b is not None])
+    return days
 
 def scores_of(matchday_id):
     return {r["role_id"]: r["points"] for r in
             B.q("SELECT role_id, points FROM matchday_scores WHERE matchday_id=?", (matchday_id,))}
 
 def h2h_table(guild_id, season):
-    roles = team_roles(guild_id)
-    names = {rid: TEAMS[k].replace("FORAMEN MAGNIUM", "FORAMEN") for k, rid in roles.items()}
+    schedule = schedule_for(guild_id, season)
     table = {}
-    for rid in roles.values():
-        code = B.registered_club(guild_id, rid)["code"]
+    for rid in {r for day in schedule for pair in day for r in pair}:
+        club = B.registered_club(guild_id, rid)
+        if not club:   # removed with /removeclub
+            continue
         adj = B.q1("""SELECT COALESCE(SUM(points), 0) n FROM adjustments
                       WHERE guild_id=? AND role_id=? AND competition='league' AND season=?""",
                    (guild_id, rid, season))["n"]   # /addpoints and /removepoints change table points
-        table[rid] = dict(role_id=rid, code=code, name=names[rid], pts=adj, so=0, p=0, w=0, d=0, l=0, pf=0, pa=0, pd=0)
+        table[rid] = dict(role_id=rid, code=club["code"], pts=adj, so=0, p=0, w=0, d=0, l=0, pf=0, pa=0, pd=0)
     for md in B.q("""SELECT id, number FROM matchdays WHERE guild_id=? AND competition='league'
                      AND season=? AND status='done'""", (guild_id, season)):
-        if not 1 <= md["number"] <= len(SCHEDULE):
+        if not 1 <= md["number"] <= len(schedule):
             continue
         scores = scores_of(md["id"])
-        for home, away in SCHEDULE[md["number"] - 1]:
-            a, b = roles[home], roles[away]
+        for a, b in schedule[md["number"] - 1]:
             for me, them in ((a, b), (b, a)):
+                if me not in table:
+                    continue
                 row, mine, theirs = table[me], scores.get(me, 0), scores.get(them, 0)
                 row["p"] += 1
                 row["pf"] += mine
@@ -104,19 +142,16 @@ def h2h_table(guild_id, season):
                 row["pts"] += {"w": 3, "d": 1, "l": 0}[result]
     return sorted(table.values(), key=lambda r: (-r["pts"], -r["pd"], -r["pf"], r["code"]))
 
-def fixtures_embed(guild_id, number, scores=None):
-    roles = team_roles(guild_id)
-    def tag(letter):
-        return f"<@&{roles[letter]}>" if letter in roles else TEAMS[letter]
+def fixtures_embed(guild_id, season, number, scores=None):
     lines = []
-    for home, away in SCHEDULE[number - 1]:
+    for a, b in pairs_of(guild_id, season, number):
         if scores is None:
-            lines.append(f"{tag(home)} **vs** {tag(away)}")
+            lines.append(f"<@&{a}> **vs** <@&{b}>")
         else:
-            lines.append(f"{tag(home)} **{scores.get(roles[home], 0)} – {scores.get(roles[away], 0)}** {tag(away)}")
+            lines.append(f"<@&{a}> **{scores.get(a, 0)} – {scores.get(b, 0)}** <@&{b}>")
     title = "RESULTS" if scores is not None else "FIXTURES"
     return discord.Embed(title=f"⚔️ {B.LEAGUE_NAME} HEAD-TO-HEAD {title} • MATCHDAY {number}",
-                         description="\n\n".join(lines), color=0x2ECC71)
+                         description="\n\n".join(lines) or "*No fixtures for this matchday.*", color=0x2ECC71)
 
 
 def setup(bot_module):
@@ -127,7 +162,7 @@ def setup(bot_module):
     old_standings, old_table_text = B.standings, B.table_text
 
     def standings(guild_id, comp, season):
-        if comp == "league" and active(guild_id):
+        if comp == "league" and schedule_for(guild_id, season):
             return h2h_table(guild_id, season)
         return old_standings(guild_id, comp, season)
     B.standings = standings
@@ -197,17 +232,16 @@ def setup(bot_module):
 
     def results_text(md, club, matches):
         text = re.sub(r" · Spot Ons: \d+", "", old_text(md, club, matches))
-        gid, number = md["guild_id"], md["number"]
-        if md["competition"] != "league" or not active(gid) or not 1 <= number <= len(SCHEDULE):
+        gid = md["guild_id"]
+        if md["competition"] != "league":
             return text
-        roles, scores = team_roles(gid), scores_of(md["id"])
-        for pair in SCHEDULE[number - 1]:
-            ids = [roles[x] for x in pair]
-            if club["role_id"] in ids:
-                other = 1 - ids.index(club["role_id"])
-                mine, theirs = scores.get(club["role_id"], 0), scores.get(ids[other], 0)
+        scores = scores_of(md["id"])
+        for pair in pairs_of(gid, md["season"], md["number"]):
+            if club["role_id"] in pair:
+                other = pair[1] if pair[0] == club["role_id"] else pair[0]
+                mine, theirs = scores.get(club["role_id"], 0), scores.get(other, 0)
                 result = "WIN (+3)" if mine > theirs else "LOSS (+0)" if mine < theirs else "DRAW (+1)"
-                return text + f"\n**vs {TEAMS[pair[other]]}: {mine} – {theirs} · {result}**"
+                return text + f"\n**vs {name_of(gid, other)}: {mine} – {theirs} · {result}**"
         return text
     club_extras.results_text = results_text
 
@@ -219,10 +253,10 @@ def setup(bot_module):
         before = B.q1(newest, (i.guild.id,))["n"]
         await old_send(self, i)
         after = B.q1(newest, (i.guild.id,))["n"]
-        if self.comp == "league" and after != before and active(i.guild.id):
-            number = B.q1("SELECT number FROM matchdays WHERE id=?", (after,))["number"]
-            if 1 <= number <= len(SCHEDULE):
-                await i.followup.send(embed=fixtures_embed(i.guild.id, number))
+        if self.comp == "league" and after != before:
+            md = B.q1("SELECT number, season FROM matchdays WHERE id=?", (after,))
+            if pairs_of(i.guild.id, md["season"], md["number"]):
+                await i.followup.send(embed=fixtures_embed(i.guild.id, md["season"], md["number"]))
     B.SendMatchdayModal.on_submit = on_send
 
     old_results = B.ResultsModal.on_submit
@@ -232,11 +266,12 @@ def setup(bot_module):
         md = B.q1("SELECT * FROM matchdays WHERE id=? AND status='done'", (self.md["id"],))
         if not md or self.comp != "league":
             return
-        if not active(i.guild.id):
-            return await i.followup.send("⚠️ Head-to-head is off until all 8 teams are linked. Use `/setteam`.",
+        gid, season, number = i.guild.id, md["season"], md["number"]
+        if not schedule_for(gid, season):
+            return await i.followup.send("⚠️ No head-to-head schedule for this season. Use `/makeschedule`.",
                                          ephemeral=True)
-        if 1 <= md["number"] <= len(SCHEDULE):
-            embed = fixtures_embed(i.guild.id, md["number"], scores_of(md["id"]))
+        if pairs_of(gid, season, number):
+            embed = fixtures_embed(gid, season, number, scores_of(md["id"]))
             await i.followup.send(await B.post_to(i, B.RESULT_CHANNELS["league"], "Head-to-head", embed=embed),
                                   ephemeral=True)
     B.ResultsModal.on_submit = on_results
@@ -280,10 +315,33 @@ def setup(bot_module):
         await i.response.send_message(f"✅ {team} = {club.mention}. " + (f"Still missing: {missing}" if missing else
                                       "All 8 teams are linked."), ephemeral=True)
 
+    @B.tree.command(name="makeschedule", description="(Admin) Make the head-to-head schedule from your clubs")
+    @app_commands.describe(season="Season number, e.g. 1", times="How many times each pair meets, e.g. 3")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    async def makeschedule(i: discord.Interaction, season: app_commands.Range[int, 1, 999],
+                           times: app_commands.Range[int, 1, 6]):
+        if not B.is_admin(i):
+            return await B.deny(i)
+        gid = i.guild.id
+        teams = [c["role_id"] for c in B.q("SELECT role_id FROM clubs WHERE guild_id=?", (gid,))]
+        if len(teams) < 2:
+            return await i.response.send_message("Register at least 2 clubs with /addclub first.", ephemeral=True)
+        if B.q1("""SELECT 1 FROM matchdays WHERE guild_id=? AND competition='league' AND season=?
+                   AND status='done'""", (gid, season)):
+            return await i.response.send_message(
+                f"Season {season} already has League results, so its schedule can't be changed.", ephemeral=True)
+        days = make_schedule(teams, times)
+        B.set_setting(gid, f"schedule:{season}", json.dumps(days))
+        await i.response.send_message(
+            f"✅ Season {season}: **{len(teams)} clubs**, each pair meets **{times}** times, "
+            f"**{len(days)} matchdays**. See them with `/fixtures`.", ephemeral=True)
+
     @B.tree.command(name="fixtures", description="Show the head-to-head fixtures for a matchday")
     @app_commands.guild_only()
-    async def fixtures(i: discord.Interaction, matchday: app_commands.Range[int, 1, 28]):
-        await i.response.send_message(embed=fixtures_embed(i.guild.id, matchday),
+    async def fixtures(i: discord.Interaction, matchday: app_commands.Range[int, 1, 999]):
+        gid = i.guild.id
+        await i.response.send_message(embed=fixtures_embed(gid, B.get_season(gid), matchday),
                                       allowed_mentions=discord.AllowedMentions.none())
 
     @B.tree.command(name="myfixtures", description="See who your club plays and when")
@@ -291,39 +349,41 @@ def setup(bot_module):
     @app_commands.guild_only()
     async def myfixtures(i: discord.Interaction, club: discord.Role = None):
         gid = i.guild.id
-        mine = B.registered_club(gid, club.id) if club else B.member_club(i.user)
-        roles = team_roles(gid)
-        letter = next((k for k, rid in roles.items() if mine and rid == mine["role_id"]), None)
-        if not letter:
-            return await i.response.send_message("That club isn't in the head-to-head league (see /setteam).",
-                                                 ephemeral=True)
         season = B.get_season(gid)
+        mine = B.registered_club(gid, club.id) if club else B.member_club(i.user)
+        schedule = schedule_for(gid, season) or []
+        rid = mine["role_id"] if mine else None
+        if not any(rid in pair for day in schedule for pair in day):
+            return await i.response.send_message("That club isn't in this season's head-to-head schedule.",
+                                                 ephemeral=True)
         posted = {m["number"]: m for m in B.q(
             """SELECT * FROM matchdays WHERE guild_id=? AND competition='league' AND season=?
                AND status!='cancelled' ORDER BY id""", (gid, season))}
         played, upcoming, next_up = [], [], None
-        for number, pairs in enumerate(SCHEDULE, 1):
-            pair = next(p for p in pairs if letter in p)
-            other = pair[1] if pair[0] == letter else pair[0]
+        for number, pairs in enumerate(schedule, 1):
+            pair = next((p for p in pairs if rid in p), None)
+            if not pair:   # rest day (odd number of clubs)
+                continue
+            other = pair[1] if pair[0] == rid else pair[0]
             md = posted.get(number)
             if md and md["status"] == "done":
                 scores = scores_of(md["id"])
-                a, b = scores.get(roles[letter], 0), scores.get(roles[other], 0)
+                a, b = scores.get(rid, 0), scores.get(other, 0)
                 result = "W" if a > b else "L" if a < b else "D"
-                played.append(f"MD{number} · {TEAMS[other]} · {a}-{b} {result}")
+                played.append(f"MD{number} · {name_of(gid, other)} · {a}-{b} {result}")
                 continue
             when = "date not set yet"
             if md:
                 first = B.q1("SELECT MIN(kickoff) k FROM matches WHERE matchday_id=?", (md["id"],))["k"]
                 when = f"<t:{first}:F> · locks <t:{first - B.DEADLINE_MIN * 60}:R>"
             if next_up is None:
-                next_up = f"**Matchday {number} vs <@&{roles[other]}>**\n{when}"
+                next_up = f"**Matchday {number} vs <@&{other}>**\n{when}"
             else:
-                upcoming.append(f"MD{number} · {TEAMS[other]}")
-        emb = discord.Embed(title=f"📅 {TEAMS[letter]} • Fixtures", color=0x2ECC71,
+                upcoming.append(f"MD{number} · {name_of(gid, other)}")
+        emb = discord.Embed(title=f"📅 {name_of(gid, rid)} • Fixtures", color=0x2ECC71,
                             description=next_up or "Season complete.")
         if upcoming:
-            emb.add_field(name="Coming up", value="\n".join(upcoming)[:1024], inline=False)
+            emb.add_field(name="Coming up", value=B._cap(upcoming), inline=False)
         if played:
             emb.add_field(name="Last results", value="\n".join(played[-5:]), inline=False)
         await i.response.send_message(embed=emb, ephemeral=True)
@@ -339,6 +399,6 @@ def setup(bot_module):
         last = B.q1("""SELECT MAX(number) n FROM matchdays WHERE guild_id=? AND competition=? AND season=?
                        AND status='done'""", (gid, competition, season))["n"]
         text = B.table_text(competition, season, B.standings(gid, competition, season), last)
-        ping = competition == "league" and active(gid) and B.is_admin(i)
+        ping = competition == "league" and bool(schedule_for(gid, season)) and B.is_admin(i)
         await i.response.send_message(text, allowed_mentions=discord.AllowedMentions(
             roles=ping, users=False, everyone=False))
