@@ -1,14 +1,14 @@
 """APL website. In bot.py, under h2h_league.setup(...):  import website / website.setup(sys.modules[__name__])
 Optional files next to this one: logo.png, stadium.jpg. Optional .env values: PORT, DISCORD_INVITE."""
 import html, io, json, os, time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import discord
 from discord import app_commands
 from discord.ext import tasks
 from PIL import Image
-from aiohttp import web
+from aiohttp import web, ClientSession, ClientTimeout
 
 import h2h_league as H
 
@@ -23,12 +23,12 @@ CURSOR = ("url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' wi
 
 PITCH = 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 1200 500\' preserveAspectRatio=\'xMidYMax slice\'%3E%3Cpath d=\'M240 0h45L-800 500H-1000z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M285 0h45L-600 500H-800z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M330 0h45L-400 500H-600z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M375 0h45L-200 500H-400z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M420 0h45L0 500H-200z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M465 0h45L200 500H0z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M510 0h45L400 500H200z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M555 0h45L600 500H400z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M600 0h45L800 500H600z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M645 0h45L1000 500H800z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M690 0h45L1200 500H1000z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M735 0h45L1400 500H1200z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M780 0h45L1600 500H1400z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M825 0h45L1800 500H1600z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M870 0h45L2000 500H1800z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M915 0h45L2200 500H2000z\' fill=\'%23155a2c\'/%3E%3Cg fill=\'none\' stroke=\'%23ffffff\' stroke-opacity=\'.35\' stroke-width=\'3\'%3E%3Cpath d=\'M300 30H900L1150 480H50zM172 260H1028\'/%3E%3Cellipse cx=\'600\' cy=\'260\' rx=\'150\' ry=\'60\'/%3E%3Cpath d=\'M500 30L470 110H730L700 30M360 480L400 390H800L840 480\'/%3E%3C/g%3E%3C/svg%3E")'
 
-INTRO = """<div id="intro" aria-hidden="true"><i></i><i></i><b>APL</b></div>
-<script>(function(){var d=document.getElementById('intro'),seen=false;
+INTRO = """<div id="intro" aria-hidden="true"><b>APL</b></div>
+<script>(function(){var d=document.getElementById('intro'),seen=false,h=document.documentElement;
 try{seen=sessionStorage.getItem('intro');sessionStorage.setItem('intro','1')}catch(x){}
-if(seen){d.remove();return}
-document.documentElement.classList.add('first');d.onclick=function(){d.remove();document.documentElement.classList.remove('first')};
-d.addEventListener('animationend',function(ev){if(ev.animationName==='leave')d.remove()})})()</script>"""
+h.classList.add(seen?'next':'first');
+function done(){d.remove();h.classList.remove('first','next')}d.onclick=done;
+d.addEventListener('animationend',function(v){if(v.target===d)done()})})()</script>"""
 
 CSS = """
 :root{--gold:#f5c542;--line:#6b5518;--panel:#10130f;color-scheme:dark}
@@ -85,22 +85,26 @@ summary{display:flex;justify-content:space-between;padding:10px 14px;font-weight
 .spot{max-width:260px;margin:0 auto 24px}.h{margin:24px 0 12px}.boxes article:first-child{grid-column:auto}
 .count{text-align:center;border:1px solid var(--gold);border-radius:12px;background:var(--panel);padding:16px}.count b{display:block;color:var(--gold);font-size:2rem}
 select,button{font:inherit;background:var(--panel);color:#fff;border:1px solid var(--gold);border-radius:8px;padding:8px 12px;margin:0 4px 12px}
+.days-nav{display:flex;gap:8px;overflow-x:auto}.days-nav a{border:1px solid var(--line);border-radius:20px;padding:6px 16px;white-space:nowrap}.days-nav a.on{background:var(--gold);color:#000}
+.games article,.games article:first-child{margin-bottom:14px;padding:12px;background:var(--panel)}.games h3,.games article:first-child h3{font-size:1.4rem;margin:0 0 6px}
+.game{display:grid;grid-template-columns:1fr 76px 1fr;align-items:center;gap:8px;padding:10px 0;border-top:1px solid #ffffff14}.game span:first-child{text-align:right}
+.game img{width:24px;height:24px;object-fit:contain;vertical-align:middle}.game b{text-align:center;color:var(--gold)}.game b small{display:block;font-size:.7rem}
+.form{display:inline-flex;gap:8px;vertical-align:middle}.form i{width:26px;height:26px;border-radius:5px;display:grid;place-items:center;font:700 .85rem Barlow,sans-serif}
+.form .W{background:#00985f}.form .L{background:#dd3636}.form .D{background:#8b9198}.form i:last-child{box-shadow:0 5px 0 -2px #fff}
+.shelf{display:flex;flex-wrap:wrap;justify-content:center;row-gap:24px}.shelf figure{width:150px;margin:0;text-align:center;border-bottom:12px solid #8a6412;box-shadow:0 10px 14px -8px #000}
+.shelf span{font-size:4.5rem;filter:drop-shadow(0 0 14px #f5c54299)}.shelf figcaption{padding:4px 6px 10px;font-size:.85rem}.shelf b{display:block;color:var(--gold)}
 @keyframes in{from{opacity:0;translate:0 14px}}@keyframes load{from{transform:scaleX(0)}80%{opacity:1}to{opacity:0}}
-#intro{position:fixed;inset:0;z-index:20;background:#000;display:grid;place-items:center;overflow:hidden;animation:leave .5s 1.8s forwards}
-#intro i{position:absolute;top:-25vmax;width:60vmax;height:60vmax;background:radial-gradient(circle,#fff 0,#fff6 12%,transparent 60%);opacity:0;animation:flicker 1s .2s forwards}
-#intro i:first-child{left:-25vmax}#intro i:nth-child(2){right:-25vmax;animation-delay:.45s}
-#intro b{font:italic 700 clamp(6rem,24vw,15rem) 'Barlow Condensed',sans-serif;padding:0 .1em;opacity:0;
-background:linear-gradient(110deg,#a97c12 35%,#fff8d0 50%,#a97c12 65%) 100% 0/300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;
-animation:appear .4s .8s forwards,shine 1s .9s forwards}
-@keyframes flicker{10%{opacity:.8}20%{opacity:.1}35%{opacity:.9}45%{opacity:.2}60%,100%{opacity:.75}}
-@keyframes appear{from{scale:.85}to{opacity:1;scale:1}}@keyframes shine{to{background-position:0 0}}
-@keyframes leave{to{opacity:0;visibility:hidden}}
-html.first .hero,html.first main>*,html.first .card,html.first article{animation-delay:1.9s}
+#intro{position:fixed;inset:0;z-index:20;display:grid;place-items:center;background:linear-gradient(105deg,#7a5608,#f5c542 35%,#fff3b0 50%,#f5c542 65%,#7a5608);animation:wipe .9s 2.3s cubic-bezier(.7,0,.3,1) forwards}
+#intro b{font:italic 700 clamp(6rem,24vw,15rem) 'Barlow Condensed',sans-serif;color:#0a0b08;padding:0 .1em;animation:appear 1s .3s both}
+@keyframes appear{from{opacity:0;scale:.7;translate:-60px}}
+@keyframes wipe{from{clip-path:polygon(0 0,130% 0,100% 100%,0 100%)}to{clip-path:polygon(130% 0,130% 0,100% 100%,100% 100%)}}
+.next #intro{animation-duration:.6s;animation-delay:0s}.next #intro b{display:none}
+html.first .hero,html.first main>*,html.first .card,html.first article{animation-delay:2.6s}
 @media(prefers-reduced-motion:reduce){#intro{display:none}*{animation:none!important;transition:none!important}.load{display:none}}
 @media(pointer:fine){body,summary{cursor:CUR,auto}a,a *,summary,summary *{cursor:CUR,pointer}}
 """.replace("CUR", CURSOR).replace("PITCH", PITCH)
 
-NAV = (("/", "Home"), ("/news", "News"), ("/cards", "Player Cards"), ("/fixtures", "H2H Fixtures"), ("/leaderboard", "Leaderboard"),
+NAV = (("/", "Home"), ("/news", "News"), ("/matches", "Matches"), ("/cards", "Player Cards"), ("/fixtures", "H2H Fixtures"), ("/leaderboard", "Leaderboard"),
        ("/totw", "TOTW"), ("/ballon", "Ballon d'Or"), ("/reveal", "Reveal"),
        ("/compare", "Compare"), ("/fame", "Hall of Fame"), ("/rules", "Rules"))
 
@@ -131,7 +135,7 @@ def page(path, title, body):
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:ital,wght@0,700;1,700&display=swap" rel="stylesheet">
 <style>{CSS}</style>{INTRO}<div class="load"></div><nav class="top">{links(NAV)}</nav>{join}
 <header class="hero">{logo}<div><h1>Astrals <span>Prediction League</span></h1><div class="motto">PREDICT • COMPETE • WIN</div></div></header>
-<nav class="tabs">{links(NAV[1:4])}</nav><main><h2>{title}</h2>{body}</main>{JS}</html>""")
+<nav class="tabs">{links([x for x in NAV if x[0] in ("/news", "/cards", "/fixtures")])}</nav><main><h2>{title}</h2>{body}</main>{JS}</html>""")
 
 
 async def stories(g):
@@ -213,8 +217,8 @@ async def leaderboard(request):
     g, rows = guild(), ""
     if g:
         for n, r in enumerate(B.standings(g.id, "league", B.get_season(g.id)), 1):
-            rows += f"<tr><td>{n}</td><td>{e(H.name_of(g.id, r['role_id']))}</td><td><b>{r['pts']}</b></td></tr>"
-    return page("/leaderboard", "Leaderboard", f'<div class="table"><table><tr><th>#</th><th>Club</th><th>Points</th></tr>{rows}</table></div>')
+            rows += f"<tr><td>{n}</td><td>{e(H.name_of(g.id, r['role_id']))}</td><td>{form_dots(g, r['role_id'])}</td><td><b>{r['pts']}</b></td></tr>"
+    return page("/leaderboard", "Leaderboard", f'<div class="table"><table><tr><th>#</th><th>Club</th><th>Form</th><th>Points</th></tr>{rows}</table></div>')
 
 
 def mcard(g, uid, name, avatar, stats):
@@ -350,6 +354,23 @@ def club_numbers(g, rid):
                                                 ("Consistency", "CON"), ("Clutch", "CLT"), ("Form", "FRM"))]
 
 
+def form_dots(g, rid):
+    """Last 5 head-to-head results, oldest first."""
+    season = B.get_season(g.id)
+    schedule = H.schedule_for(g.id, season) or []
+    out = []
+    for md in B.q("""SELECT id, number FROM matchdays WHERE guild_id=? AND competition='league' AND season=?
+                     AND status='done' ORDER BY number""", (g.id, season)):
+        if not 1 <= md["number"] <= len(schedule):
+            continue
+        scores = H.scores_of(md["id"])
+        for a, b in schedule[md["number"] - 1]:
+            if rid in (a, b):
+                mine, theirs = scores.get(rid, 0), scores.get(b if rid == a else a, 0)
+                out.append("W" if mine > theirs else "L" if mine < theirs else "D")
+    return '<span class="form">' + "".join(f'<i class="{r}">{r}</i>' for r in out[-5:]) + "</span>" if out else "-"
+
+
 async def highlights(g):
     out, now = "", int(time.time())
     k = B.q1("""SELECT MIN(m.kickoff) k FROM matches m JOIN matchdays d ON d.id=m.matchday_id
@@ -365,6 +386,11 @@ async def highlights(g):
     return out
 
 
+def shelf(won):
+    cups = "".join(f'<figure><span>🏆</span><figcaption><b>{e(t["name"])}</b>Season {t["season"]}</figcaption></figure>' for t in won)
+    return f'<div class="shelf">{cups}</div>' if cups else "<p>The shelf is empty for now.</p>"
+
+
 async def profile(request):
     g, rid = guild(), int(request.match_info["rid"])
     club = g and B.registered_club(g.id, rid)
@@ -373,10 +399,9 @@ async def profile(request):
     boxes = "".join(f"<article><h3>{v}</h3>{k}</article>" for k, v in club_numbers(g, rid))
     form = B.matchday_history(g.id, rid, B.get_season(g.id))[-6:]
     won = B.q("SELECT * FROM trophies WHERE guild_id=? AND role_id=? ORDER BY id DESC", (g.id, rid))
-    body = (f'<div class="news boxes">{boxes}</div><h2 class="h">Recent form</h2>'
+    body = (f'<div class="news boxes">{boxes}</div><h2 class="h">Recent form</h2><p>{form_dots(g, rid)}</p>'
             + table(("Matchday", "Points"), [(e(h[2]), h[0]) for h in reversed(form)])
-            + '<h2 class="h">Trophy cabinet</h2>'
-            + table(("Season", "Trophy"), [(t["season"], e(t["name"])) for t in won]))
+            + '<h2 class="h">Trophy cabinet</h2>' + shelf(won))
     return page("/club", e(H.name_of(g.id, rid)), body)
 
 
@@ -431,6 +456,58 @@ c.onmousemove=function(v){var r=c.getBoundingClientRect();c.style.transform='per
 c.onmouseleave=function(){c.style.transform=''}})})()</script>"""
 
 
+FEED = {"at": 0, "matches": None}
+
+
+async def load_matches():
+    """One request every 5 minutes at most, shared by all visitors."""
+    key = os.getenv("FOOTBALL_DATA_KEY")
+    if key and time.time() - FEED["at"] > 300:
+        FEED["at"] = time.time()
+        today = datetime.now(B.TZ).date()
+        params = {"dateFrom": str(today - timedelta(days=2)), "dateTo": str(today + timedelta(days=5))}
+        try:
+            async with ClientSession(timeout=ClientTimeout(total=10)) as session:
+                async with session.get("https://api.football-data.org/v4/matches", params=params,
+                                       headers={"X-Auth-Token": key}) as res:
+                    res.raise_for_status()
+                    FEED["matches"] = (await res.json())["matches"]
+        except Exception:
+            B.log.exception("Could not load matches")
+    return FEED["matches"]
+
+
+async def matches_page(request):
+    data = await load_matches()
+    today = datetime.now(B.TZ).date()
+    try:
+        offset = max(-1, min(3, int(request.query.get("d", 0))))
+    except ValueError:
+        offset = 0
+    day = today + timedelta(days=offset)
+    tabs = "".join(f'<a href="/matches?d={n}"{" class=on" if n == offset else ""}>'
+                   f'{ {-1: "Yesterday", 0: "Today", 1: "Tomorrow"}.get(n, f"{today + timedelta(days=n):%a %d}") }</a>'
+                   for n in range(-1, 4))
+    groups = {}
+    for m in data or []:
+        when = datetime.fromisoformat(m["utcDate"].replace("Z", "+00:00")).astimezone(B.TZ)
+        if when.date() != day:
+            continue
+        state, full = m["status"], m["score"]["fullTime"]
+        live = state in ("IN_PLAY", "PAUSED")
+        middle = f"{full['home']} - {full['away']}" if full["home"] is not None else f"{when:%H:%M}"
+        note = "Live" if live else {"FINISHED": "Full time", "TIMED": "", "SCHEDULED": ""}.get(state, state.title())
+        side = lambda t: (f'<img src="{e(t.get("crest") or "")}" alt=""> {e(t.get("shortName") or t.get("name") or "TBD")}')
+        groups.setdefault(m["competition"]["name"], []).append(
+            f'<div class="game"><span>{side(m["homeTeam"])}</span><b>{middle}<small class="{"Live" if live else ""}">{note}</small></b>'
+            f'<span>{side(m["awayTeam"])}</span></div>')
+    body = "".join(f"<article><h3>{e(n)}</h3>{''.join(rows)}</article>" for n, rows in groups.items())
+    if data is None:
+        body = "<p>Matches are not set up yet, or the feed is unavailable.</p>"
+    return page("/matches", "Matches", f'<p class="days-nav">{tabs}</p><div class="games">{body or "<p>No matches this day.</p>"}</div>'
+                '<p><small>Times are Polish time. Scores may be delayed. Data: football-data.org</small></p>')
+
+
 async def image(request):
     path = HERE / request.path.lstrip("/")
     if not path.exists():
@@ -473,7 +550,7 @@ def setup(bot_module):
         app.add_routes([web.get("/", news), web.get("/news", news), web.get("/cards", cards_page),
                         web.get("/fixtures", fixtures), web.get("/leaderboard", leaderboard),
                         web.get("/totw", totw), web.get("/ballon", ballon), web.get("/reveal", reveal),
-                        web.get("/compare", compare), web.get("/fame", fame), web.get("/rules", rules),
+                        web.get("/compare", compare), web.get("/fame", fame), web.get("/rules", rules), web.get("/matches", matches_page),
                         web.get(r"/club/{rid:\d+}", profile),
                         web.get("/logo.png", image), web.get("/pitch.jpg", image),
                          web.get("/stadium.jpg", image)])
