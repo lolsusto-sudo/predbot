@@ -2125,6 +2125,8 @@ import h2h_league
 h2h_league.setup(sys.modules[__name__])
 import website
 website.setup(sys.modules[__name__])
+import apl_extras
+apl_extras.setup(sys.modules[__name__])
 if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("Set DISCORD_TOKEN in your .env file first.")
