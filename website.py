@@ -12,15 +12,19 @@ import h2h_league as H
 
 B = None
 HERE = Path(__file__).parent
+CARDS = {}    # uid -> (made_at, png)
 PEOPLE = {}   # uid -> (fetched_at, name, avatar url)
 e = html.escape
 
 CURSOR = ("url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26'%3E"
           "%3Cpath d='M3 2l19 9-8 3-3 8z' fill='%23f5c542' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E\") 3 2")
 
+PITCH = 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 1200 500\' preserveAspectRatio=\'xMidYMax slice\'%3E%3Cpath d=\'M240 0h45L-800 500H-1000z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M285 0h45L-600 500H-800z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M330 0h45L-400 500H-600z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M375 0h45L-200 500H-400z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M420 0h45L0 500H-200z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M465 0h45L200 500H0z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M510 0h45L400 500H200z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M555 0h45L600 500H400z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M600 0h45L800 500H600z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M645 0h45L1000 500H800z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M690 0h45L1200 500H1000z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M735 0h45L1400 500H1200z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M780 0h45L1600 500H1400z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M825 0h45L1800 500H1600z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M870 0h45L2000 500H1800z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M915 0h45L2200 500H2000z\' fill=\'%23155a2c\'/%3E%3Cg fill=\'none\' stroke=\'%23ffffff\' stroke-opacity=\'.35\' stroke-width=\'3\'%3E%3Cpath d=\'M300 30H900L1150 480H50zM172 260H1028\'/%3E%3Cellipse cx=\'600\' cy=\'260\' rx=\'150\' ry=\'60\'/%3E%3Cpath d=\'M500 30L470 110H730L700 30M360 480L400 390H800L840 480\'/%3E%3C/g%3E%3C/svg%3E")'
+
 CSS = """
 :root{--gold:#f5c542;--line:#6b5518;--panel:#10130f;color-scheme:dark}
-*{box-sizing:border-box}body{margin:0;background:#070a07 linear-gradient(#070a07,#0b1a10) fixed;color:#fff;font:16px/1.5 Barlow,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:#050805;color:#fff;font:16px/1.5 Barlow,sans-serif}
+body::before{content:"";position:fixed;inset:0;z-index:-1;background:linear-gradient(45deg,#f5c542 0 2%,transparent 2% 3%,#1d7a3e 3% 5%,transparent 5%),linear-gradient(-45deg,#f5c542 0 2%,transparent 2% 3%,#1d7a3e 3% 5%,transparent 5%),linear-gradient(#050805 25%,#05080599 65%,#05080555),url(/pitch.jpg) center/cover,PITCH bottom/100% 75% no-repeat,#050805}
 a{color:inherit;text-decoration:none}a:focus-visible,summary:focus-visible{outline:2px solid var(--gold)}
 .top{position:sticky;top:0;z-index:5;background:#050605;border-bottom:2px solid var(--line);display:flex;gap:28px;justify-content:safe center;overflow-x:auto;white-space:nowrap;padding:0 16px}
 .top a{padding:16px 2px;border-bottom:3px solid transparent}.top a:hover{color:var(--gold)}.top a[aria-current]{color:var(--gold);border-color:var(--gold)}
@@ -35,11 +39,8 @@ h1 span{display:block;background:linear-gradient(#fff3b0,#f5c542 50%,#a97c12);-w
 .tabs a{padding:8px 20px;border-radius:9px}.tabs a[aria-current]{background:var(--gold);color:#000;font-weight:600}
 main{max-width:1100px;margin:auto;padding:24px 16px 60px}main>h2{font-size:2.2rem;border-bottom:1px solid var(--line);margin-bottom:20px}
 .grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}
-.card{text-align:center;padding:14px 12px 30px;background:linear-gradient(135deg,#1c1d16,#0a0b08 60%,#2a2208);border:2px solid var(--gold);clip-path:polygon(9% 0,91% 0,100% 8%,100% 86%,50% 100%,0 86%,0 8%);transition:transform .2s}
-.card:hover{transform:translateY(-6px)}.who{display:flex;justify-content:space-between;align-items:center}
-.who img{width:96px;height:96px;border-radius:50%;border:2px solid var(--gold);object-fit:cover}.big{font-size:2.4rem}
-.card h3{font-size:1.3rem;border-block:1px solid var(--line);margin:10px 0;padding:5px;overflow-wrap:anywhere}
-.stats{display:flex;justify-content:space-around;font-size:.75rem}.stats b{display:block;font-size:1.1rem}
+.card{text-align:center;transition:transform .2s}.card:hover{transform:translateY(-6px)}.card img{width:100%;display:block}
+.big{font-size:2.4rem}.stats{display:flex;justify-content:space-around;font-size:.75rem}.stats b{display:block;font-size:1.1rem}
 .news{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
 article{background:var(--panel);border:1px solid var(--line);border-top:4px solid var(--gold);border-radius:10px;padding:18px;overflow-wrap:anywhere}
 article:first-child{grid-column:1/-1;background:linear-gradient(120deg,#2b2308,var(--panel) 65%)}article:first-child h3{font-size:2.4rem}article h3{font-size:1.6rem;margin:8px 0}
@@ -55,7 +56,7 @@ summary{display:flex;justify-content:space-between;padding:10px 14px;font-weight
 @keyframes in{from{opacity:0;translate:0 14px}}@keyframes load{from{transform:scaleX(0)}80%{opacity:1}to{opacity:0}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.load{display:none}}
 @media(pointer:fine){body,summary{cursor:CUR,auto}a,a *,summary,summary *{cursor:CUR,pointer}}
-""".replace("CUR", CURSOR)
+""".replace("CUR", CURSOR).replace("PITCH", PITCH)
 
 NAV = (("/", "Home"), ("/news", "News"), ("/cards", "Player Cards"), ("/fixtures", "H2H Fixtures"), ("/leaderboard", "Leaderboard"),
        ("/totw", "TOTW"), ("/ballon", "Ballon d'Or"), ("/reveal", "Reveal"))
@@ -123,18 +124,9 @@ async def news(request):
 async def cards_page(request):
     g, out = guild(), ""
     if g:
-        season = B.get_season(g.id)
-        table = {r["role_id"]: r for r in B.standings(g.id, "league", season)}
-        picks = B.finished_picks(g.id, season)
         for c in B.q("SELECT * FROM clubs WHERE guild_id=? AND president_id IS NOT NULL ORDER BY code", (g.id,)):
-            name, avatar = await person(g, c["president_id"])
-            row = table.get(c["role_id"])
-            wins = row["w"] if row and "w" in row.keys() else 0
-            stats = (("Predictions", sum(p["role_id"] == c["role_id"] for p in picks)), ("Wins", wins),
-                     ("Points", row["pts"] if row else 0))
-            out += (f'<div class="card"><div class="who"><div><div class="big">{B.club_rating(g.id, c["role_id"])}</div>'
-                    f'{e(c["code"])}</div><img src="{e(avatar)}" alt=""></div><h3>{e(name)}</h3><div class="stats">'
-                    + "".join(f"<span><b>{v}</b>{k}</span>" for k, v in stats) + "</div></div>")
+            name, _ = await person(g, c["president_id"])
+            out += mcard(g, c["president_id"], name)
     return page("/cards", "Player Cards", f'<div class="grid">{out}</div>' if out else "<p>No players yet.</p>")
 
 
@@ -170,12 +162,32 @@ async def leaderboard(request):
     return page("/leaderboard", "Leaderboard", f'<div class="table"><table><tr><th>#</th><th>Club</th><th>Points</th></tr>{rows}</table></div>')
 
 
-def mcard(g, uid, name, avatar, stats):
-    club = B.q1("SELECT * FROM clubs WHERE guild_id=? AND president_id=? ORDER BY code", (g.id, uid))
-    ovr, code = (B.club_rating(g.id, club["role_id"]), club["code"]) if club else (B.RATING_MIN, "APL")
-    return (f'<div class="card"><div class="who"><div><div class="big">{ovr}</div>{e(code)}</div>'
-            f'<img src="{e(avatar)}" alt=""></div><h3>{e(name)}</h3><div class="stats">'
-            + "".join(f"<span><b>{v}</b>{k}</span>" for k, v in stats) + "</div></div>")
+def mcard(g, uid, name, stats=()):
+    extra = "".join(f"<span><b>{v}</b>{k}</span>" for k, v in stats)
+    return (f'<div class="card"><img loading="lazy" src="/card/{uid}.png" alt="Card of {e(name)}">'
+            f'<div class="stats">{extra}</div></div>')
+
+
+async def card_image(request):
+    g, uid = guild(), int(request.match_info["uid"])
+    made, data = CARDS.get(uid, (0, None))
+    if time.time() - made > 600:
+        member = (await B.resolve_member(g, uid))[1] if g else None
+        if not member:
+            raise web.HTTPNotFound()
+        season = B.get_season(g.id)
+        club = B.member_club(member)
+        rid = club["role_id"] if club else None
+        mine = B.club_stats_all(g.id, season).get(rid, {})
+        rank = next((n for n, r in enumerate(B.ballon_rows(g.id, season), 1) if r["uid"] == uid), None)
+        file, _ = await B.make_card_file(
+            g, uid, club["code"] if club else "APL", B.club_rating(g.id, rid) if rid else B.RATING_MIN,
+            subtitle=f"Ballon d'Or #{rank}" if rank else f"{B.LEAGUE_NAME} Season {season}",
+            stats=[("Points", mine.get("league", 0) + mine.get("tourn", 0)), ("Spot-ons", mine.get("so", 0)),
+                   ("Trophies", B.club_stats_all(g.id).get(rid, {}).get("trophies", 0))])
+        data = file.fp.read()
+        CARDS[uid] = (time.time(), data)
+    return web.Response(body=data, content_type="image/png")
 
 
 async def totw(request):
@@ -192,17 +204,17 @@ async def totw(request):
                 x[1] += p["so"]
         top = sorted(players.items(), key=lambda x: (-x[1][0], -x[1][1], x[0]))[:3]
         for n, (uid, (pts, so)) in enumerate([t for t in top if t[1][0] > 0], 1):
-            name, avatar = await person(g, uid)
-            out += mcard(g, uid, name, avatar, (("Rank", n), ("Points", pts), ("Spot-ons", so)))
+            name, _ = await person(g, uid)
+            out += mcard(g, uid, name, (("Rank", n), ("Points", pts), ("Spot-ons", so)))
     return page("/totw", title, f'<div class="grid">{out}</div>' if out else "<p>No Team of the Week yet.</p>")
 
 
 async def ballon(request):
     g, podium, rest = guild(), "", ""
     for n, r in enumerate(B.ballon_rows(g.id, B.get_season(g.id))[:10] if g else [], 1):
-        name, avatar = await person(g, r["uid"])
+        name, _ = await person(g, r["uid"])
         if n <= 3:
-            podium += mcard(g, r["uid"], name, avatar, (("Rank", n), ("Points", r["pts"]), ("Trophies", r["n"])))
+            podium += mcard(g, r["uid"], name, (("Rank", n), ("Points", r["pts"]), ("Trophies", r["n"])))
         else:
             rest += f"<tr><td>{n}</td><td>{e(name)}</td><td>{r['n']}</td><td><b>{r['pts']}</b></td></tr>"
     body = f'<div class="grid">{podium}</div>' if podium else "<p>No Ballon d'Or points yet.</p>"
@@ -266,7 +278,8 @@ def setup(bot_module):
         app.add_routes([web.get("/", news), web.get("/news", news), web.get("/cards", cards_page),
                         web.get("/fixtures", fixtures), web.get("/leaderboard", leaderboard),
                         web.get("/totw", totw), web.get("/ballon", ballon), web.get("/reveal", reveal),
-                        web.get("/logo.png", image), web.get("/stadium.jpg", image)])
+                        web.get("/logo.png", image), web.get("/pitch.jpg", image),
+                        web.get(r"/card/{uid:\d+}.png", card_image), web.get("/stadium.jpg", image)])
         runner = web.AppRunner(app)
         await runner.setup()
         port = int(os.getenv("PORT", "8080"))
