@@ -24,12 +24,12 @@ PITCH = 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' vie
 CSS = """
 :root{--gold:#f5c542;--line:#6b5518;--panel:#10130f;color-scheme:dark}
 *{box-sizing:border-box}body{margin:0;background:#050805;color:#fff;font:16px/1.5 Barlow,sans-serif}
-body::before{content:"";position:fixed;inset:0;z-index:-1;background:linear-gradient(#070807d9,#070807b3),url(/stadium.jpg) center/cover,#070807}
+body::before{content:"";position:fixed;inset:0;z-index:-1;background:linear-gradient(#0003,#0003),url(/stadium.jpg) center bottom/cover,#070807}
 a{color:inherit;text-decoration:none}a:focus-visible,summary:focus-visible{outline:2px solid var(--gold)}
 .top{position:sticky;top:0;z-index:5;background:#050605;border-bottom:2px solid var(--line);display:flex;gap:28px;justify-content:safe center;overflow-x:auto;white-space:nowrap;padding:0 16px}
 .top a{padding:16px 2px;border-bottom:3px solid transparent}.top a:hover{color:var(--gold)}.top a[aria-current]{color:var(--gold);border-color:var(--gold)}
 .hero{display:flex;flex-wrap:wrap;gap:24px;align-items:center;justify-content:center;padding:36px 16px 56px;border-bottom:2px solid var(--gold);
-background:linear-gradient(115deg,#f5c54255 0 4%,transparent 4% 96%,#f5c54255 96%),linear-gradient(#0003,#0006),url(/stadium.jpg) center 38%/cover,radial-gradient(ellipse at top,#14502e,#050805 70%)}
+background:linear-gradient(115deg,#f5c54255 0 4%,transparent 4% 96%,#f5c54255 96%),linear-gradient(#0001,#0004),url(/stadium.jpg) center 25%/cover,radial-gradient(ellipse at top,#14502e,#050805 70%)}
 .hero img{width:min(240px,60vw)}
 h1,h2,h3,.big{font-family:'Barlow Condensed',sans-serif;line-height:1.05;margin:0}
 h1{font-size:clamp(2.6rem,7vw,5rem);font-style:italic;text-align:center;text-transform:uppercase}
