@@ -5,12 +5,14 @@ In bot.py, under the two club_extras lines:
     import h2h_league
     h2h_league.setup(sys.modules[__name__])
 """
+import io
 import json
 import random
 import re
 
 import discord
 from discord import app_commands
+from PIL import Image
 
 import club_extras
 
@@ -156,11 +158,64 @@ def fixtures_embed(guild_id, season, number, scores=None):
                          description="\n\n".join(lines) or "*No fixtures for this matchday.*", color=0x2ECC71)
 
 
+async def post_totw(i, comp, md):
+    """Top 3 players of a League matchday. Each one's club gets +1 overall (once per club per matchday)."""
+    if comp != "league":
+        return None
+    players = {}
+    for r in B.finished_picks(i.guild.id):
+        if r["md"] == md["id"]:
+            p = players.setdefault(r["user_id"], {"pts": 0, "so": 0, "role_id": r["role_id"]})
+            p["pts"] += r["points"]
+            p["so"] += r["so"]
+    top = sorted((x for x in players.items() if x[1]["pts"] > 0),
+                 key=lambda x: (-x[1]["pts"], -x[1]["so"], x[0]))[:3]
+    gid, done_key = i.guild.id, f"totw:{md['id']}"
+    if not top or B.q1("SELECT 1 FROM settings WHERE guild_id=? AND key=?", (gid, done_key)):
+        return None
+    B.set_setting(gid, done_key, 1)
+    boosts = {}
+    for _uid, p in top:
+        rid = p["role_id"]
+        if rid in boosts:
+            continue
+        old = B.club_rating(gid, rid)
+        if old < B.RATING_MAX:
+            B.ex("INSERT OR REPLACE INTO club_ratings VALUES(?,?,?)", (gid, rid, B.club_base(gid, rid) + 1))
+        boosts[rid] = (old, B.club_rating(gid, rid))
+
+    ratings = B.all_club_ratings(gid)
+    images, lines = [], []
+    for n, (uid, p) in enumerate(top, 1):
+        ovr, code = ratings.get(p["role_id"], (B.RATING_MIN, "—"))
+        file, _ = await B.make_card_file(i.guild, uid, code, ovr)
+        images.append(Image.open(file.fp).convert("RGBA"))
+        old, new = boosts[p["role_id"]]
+        boost = f"📈 {old} → {new} OVR" if new > old else f"{new} OVR (max)"
+        lines.append(f"{B.rank_icon(n)} <@{uid}> · {code} · **{p['pts']} pts** · {boost}")
+    h = 500
+    images = [im.resize((round(im.width * h / im.height), h)) for im in images]
+    sheet = Image.new("RGBA", (sum(im.width for im in images) + 20 * (len(images) + 1), h + 40), (24, 26, 32, 255))
+    x = 20
+    for im in images:
+        sheet.alpha_composite(im, (x, 20))
+        x += im.width + 20
+    buf = io.BytesIO()
+    sheet.save(buf, "PNG")
+    buf.seek(0)
+    emb = discord.Embed(title=f"⭐ TEAM OF THE WEEK • League MD{md['number']}",
+                        description="\n".join(lines), color=B.COMPS[comp]["color"])
+    emb.set_image(url="attachment://totw.png")
+    return await B.post_to(i, B.MOTM_CHANNEL, "Team of the Week", embed=emb,
+                           file=discord.File(buf, filename="totw.png"))
+
+
 def setup(bot_module):
     global B
     B = bot_module
     B.RATING_SCALE = RATING_SCALE
     B.PREDICTIONS_CHANNEL = PREDICTIONS_CHANNEL
+    B.post_totw = post_totw
 
     # ── table
     old_standings, old_table_text = B.standings, B.table_text
