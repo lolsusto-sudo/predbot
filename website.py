@@ -24,33 +24,42 @@ PITCH = 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' vie
 CSS = """
 :root{--gold:#f5c542;--line:#6b5518;--panel:#10130f;color-scheme:dark}
 *{box-sizing:border-box}body{margin:0;background:#050805;color:#fff;font:16px/1.5 Barlow,sans-serif}
-body::before{content:"";position:fixed;inset:0;z-index:-1;background:linear-gradient(45deg,#f5c542 0 2%,transparent 2% 3%,#1d7a3e 3% 5%,transparent 5%),linear-gradient(-45deg,#f5c542 0 2%,transparent 2% 3%,#1d7a3e 3% 5%,transparent 5%),linear-gradient(#050805 25%,#05080599 65%,#05080555),url(/pitch.jpg) center/cover,PITCH bottom/100% 75% no-repeat,#050805}
+body::before{content:"";position:fixed;inset:0;z-index:-1;background:linear-gradient(#070807d9,#070807b3),url(/stadium.jpg) center/cover,#070807}
 a{color:inherit;text-decoration:none}a:focus-visible,summary:focus-visible{outline:2px solid var(--gold)}
 .top{position:sticky;top:0;z-index:5;background:#050605;border-bottom:2px solid var(--line);display:flex;gap:28px;justify-content:safe center;overflow-x:auto;white-space:nowrap;padding:0 16px}
 .top a{padding:16px 2px;border-bottom:3px solid transparent}.top a:hover{color:var(--gold)}.top a[aria-current]{color:var(--gold);border-color:var(--gold)}
 .hero{display:flex;flex-wrap:wrap;gap:24px;align-items:center;justify-content:center;padding:36px 16px 56px;border-bottom:2px solid var(--gold);
-background:linear-gradient(115deg,#f5c54255 0 4%,transparent 4% 96%,#f5c54255 96%),linear-gradient(#000a,#000c),url(/stadium.jpg) center/cover,radial-gradient(ellipse at top,#14502e,#050805 70%)}
+background:linear-gradient(115deg,#f5c54255 0 4%,transparent 4% 96%,#f5c54255 96%),linear-gradient(#0003,#0006),url(/stadium.jpg) center 38%/cover,radial-gradient(ellipse at top,#14502e,#050805 70%)}
 .hero img{width:min(240px,60vw)}
 h1,h2,h3,.big{font-family:'Barlow Condensed',sans-serif;line-height:1.05;margin:0}
 h1{font-size:clamp(2.6rem,7vw,5rem);font-style:italic;text-align:center;text-transform:uppercase}
 h1 span{display:block;background:linear-gradient(#fff3b0,#f5c542 50%,#a97c12);-webkit-background-clip:text;background-clip:text;color:transparent;padding-right:.1em}
 .motto{text-align:center;letter-spacing:.35em;font-size:.9rem}
-.tabs{display:flex;width:max-content;max-width:95%;margin:-26px auto 0;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:6px}
+.tabs{position:relative;z-index:2;display:flex;width:max-content;max-width:95%;margin:-26px auto 0;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:6px}
 .tabs a{padding:8px 20px;border-radius:9px}.tabs a[aria-current]{background:var(--gold);color:#000;font-weight:600}
 main{max-width:1100px;margin:auto;padding:24px 16px 60px}main>h2{font-size:2.2rem;border-bottom:1px solid var(--line);margin-bottom:20px}
 .grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}
-.card{text-align:center;transition:transform .2s}.card:hover{transform:translateY(-6px)}.card img{width:100%;display:block}
-.big{font-size:2.4rem}.stats{display:flex;justify-content:space-around;font-size:.75rem}.stats b{display:block;font-size:1.1rem}
+.card{text-align:center;padding:14px 12px 34px;background:linear-gradient(135deg,#1c1d16,#0a0b08 60%,#2a2208);border:2px solid var(--gold);clip-path:polygon(9% 0,91% 0,100% 8%,100% 86%,50% 100%,0 86%,0 8%);transition:transform .2s}
+.card:hover{transform:translateY(-6px)}.who{display:flex;justify-content:space-between;align-items:center}
+.who img{width:96px;height:96px;border-radius:50%;border:2px solid var(--gold);object-fit:cover}.big{font-size:2.4rem}
+.card h3{font-size:1.3rem;border-block:1px solid var(--line);margin:10px 0;padding:5px;overflow-wrap:anywhere}
+.stats{display:flex;justify-content:space-around;font-size:.75rem}.stats b{display:block;font-size:1.1rem}.foot{color:var(--gold);font-weight:600;margin-top:8px}
 .news{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
 article{background:var(--panel);border:1px solid var(--line);border-top:4px solid var(--gold);border-radius:10px;padding:18px;overflow-wrap:anywhere}
 article:first-child{grid-column:1/-1;background:linear-gradient(120deg,#2b2308,var(--panel) 65%)}article:first-child h3{font-size:2.4rem}article h3{font-size:1.6rem;margin:8px 0}
 .tag{color:var(--gold);font-weight:600}small{opacity:.65}
-.days{columns:3 290px}details{break-inside:avoid;background:var(--panel);border:1px solid var(--line);border-radius:8px;margin-bottom:8px}
+.days{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));align-items:start}.sub{color:var(--gold);margin-top:-12px}
+.colhead{background:#1b1b17;border:1px solid #ffffff1c;border-radius:7px;padding:5px 14px;font-size:.8rem;text-transform:uppercase;margin-bottom:8px}
+.md summary{list-style:none;align-items:center;gap:10px;text-transform:uppercase}.md summary::-webkit-details-marker{display:none}
+.md summary::before{content:"▶";color:var(--gold)}.md summary span{flex:1}.md summary::after{content:"⌄";color:var(--gold)}.md[open] summary::after{content:"⌃"}
+.md em{font:600 .68rem Barlow,sans-serif;border:1px solid #ffffff40;border-radius:20px;padding:1px 10px}.md em.Live::before{content:"● "}
+.md.now{border-color:var(--gold);background:linear-gradient(90deg,#3a2f0c,var(--panel))}
+details{break-inside:avoid;background:var(--panel);border:1px solid var(--line);border-radius:8px;margin-bottom:8px}
 summary{display:flex;justify-content:space-between;padding:10px 14px;font-weight:600}
 .match{display:grid;grid-template-columns:1fr 60px 1fr;text-align:center;padding:8px;border-top:1px solid #ffffff14}.match b{color:var(--gold)}
 .pick{display:flex;justify-content:space-between;gap:12px;padding:8px 14px;border-top:1px solid #ffffff14}.pick b{color:var(--gold)}
 .grid+.table{margin-top:24px}
-.Live{color:#ff5b5b}.table{overflow-x:auto}table{width:100%;border-collapse:collapse}td,th{padding:10px;border-bottom:1px solid var(--line);text-align:center}td:nth-child(2),th:nth-child(2){text-align:left}
+.Live{color:#ff5b5b;background:#4a1212}.table{overflow-x:auto}table{width:100%;border-collapse:collapse}td,th{padding:10px;border-bottom:1px solid var(--line);text-align:center}td:nth-child(2),th:nth-child(2){text-align:left}
 .hero,main>*,.card,article{animation:in .5s ease both}.card:nth-child(2n),article:nth-child(2n){animation-delay:.1s}.card:nth-child(3n){animation-delay:.18s}
 .load{position:fixed;top:0;left:0;height:3px;width:100%;z-index:9;background:var(--gold);transform-origin:left;animation:load .7s ease forwards}
 @keyframes in{from{opacity:0;translate:0 14px}}@keyframes load{from{transform:scaleX(0)}80%{opacity:1}to{opacity:0}}
@@ -124,9 +133,15 @@ async def news(request):
 async def cards_page(request):
     g, out = guild(), ""
     if g:
+        season = B.get_season(g.id)
+        table = {r["role_id"]: r for r in B.standings(g.id, "league", season)}
+        picks = B.finished_picks(g.id, season)
         for c in B.q("SELECT * FROM clubs WHERE guild_id=? AND president_id IS NOT NULL ORDER BY code", (g.id,)):
-            name, _ = await person(g, c["president_id"])
-            out += mcard(g, c["president_id"], name)
+            name, avatar = await person(g, c["president_id"])
+            row = table.get(c["role_id"])
+            out += mcard(g, c["president_id"], name, avatar, (
+                ("Predictions", sum(p["role_id"] == c["role_id"] for p in picks)),
+                ("Wins", row["w"] if row and "w" in row.keys() else 0), ("Points", row["pts"] if row else 0)))
     return page("/cards", "Player Cards", f'<div class="grid">{out}</div>' if out else "<p>No players yet.</p>")
 
 
@@ -138,7 +153,8 @@ async def fixtures(request):
         return page("/fixtures", "H2H Fixtures", "<p>No schedule yet. An admin can use /makeschedule.</p>")
     posted = {m["number"]: m for m in B.q("""SELECT * FROM matchdays WHERE guild_id=? AND competition='league'
                                              AND season=? AND status!='cancelled' ORDER BY id""", (g.id, season))}
-    out = ""
+    bars = []
+    current = next((n for n in range(1, len(schedule) + 1) if n not in posted or posted[n]["status"] != "done"), None)
     for n, pairs in enumerate(schedule, 1):
         md, scores, status = posted.get(n), None, "Upcoming"
         if md and md["status"] == "done":
@@ -150,8 +166,12 @@ async def fixtures(request):
             f'<div class="match"><span>{e(H.name_of(g.id, a))}</span>'
             f'<b>{f"{scores.get(a, 0)} - {scores.get(b, 0)}" if scores is not None else "vs"}</b>'
             f'<span>{e(H.name_of(g.id, b))}</span></div>' for a, b in pairs)
-        out += f'<details><summary>Matchday {n}<small class="{status}">{status}</small></summary>{rows}</details>'
-    return page("/fixtures", "H2H Fixtures", f'<div class="days">{out}</div>')
+        bars.append(f'<details class="md{" now" if n == current else ""}"><summary><span>Matchday {n}</span>'
+                    f'<em class="{status}">{status}</em></summary>{rows}</details>')
+    size, cols = -(-len(bars) // 3), ""
+    for k in range(0, len(bars), size):
+        cols += f'<div><div class="colhead">Matchdays {k + 1} to {min(k + size, len(bars))}</div>{"".join(bars[k:k + size])}</div>'
+    return page("/fixtures", "H2H Fixtures", f'<p class="sub">Head-to-head schedule, matchdays 1 to {len(bars)}</p><div class="days">{cols}</div>')
 
 
 async def leaderboard(request):
@@ -162,32 +182,12 @@ async def leaderboard(request):
     return page("/leaderboard", "Leaderboard", f'<div class="table"><table><tr><th>#</th><th>Club</th><th>Points</th></tr>{rows}</table></div>')
 
 
-def mcard(g, uid, name, stats=()):
-    extra = "".join(f"<span><b>{v}</b>{k}</span>" for k, v in stats)
-    return (f'<div class="card"><img loading="lazy" src="/card/{uid}.png" alt="Card of {e(name)}">'
-            f'<div class="stats">{extra}</div></div>')
-
-
-async def card_image(request):
-    g, uid = guild(), int(request.match_info["uid"])
-    made, data = CARDS.get(uid, (0, None))
-    if time.time() - made > 600:
-        member = (await B.resolve_member(g, uid))[1] if g else None
-        if not member:
-            raise web.HTTPNotFound()
-        season = B.get_season(g.id)
-        club = B.member_club(member)
-        rid = club["role_id"] if club else None
-        mine = B.club_stats_all(g.id, season).get(rid, {})
-        rank = next((n for n, r in enumerate(B.ballon_rows(g.id, season), 1) if r["uid"] == uid), None)
-        file, _ = await B.make_card_file(
-            g, uid, club["code"] if club else "APL", B.club_rating(g.id, rid) if rid else B.RATING_MIN,
-            subtitle=f"Ballon d'Or #{rank}" if rank else f"{B.LEAGUE_NAME} Season {season}",
-            stats=[("Points", mine.get("league", 0) + mine.get("tourn", 0)), ("Spot-ons", mine.get("so", 0)),
-                   ("Trophies", B.club_stats_all(g.id).get(rid, {}).get("trophies", 0))])
-        data = file.fp.read()
-        CARDS[uid] = (time.time(), data)
-    return web.Response(body=data, content_type="image/png")
+def mcard(g, uid, name, avatar, stats):
+    club = B.q1("SELECT * FROM clubs WHERE guild_id=? AND president_id=? ORDER BY code", (g.id, uid))
+    ovr, code = (B.club_rating(g.id, club["role_id"]), club["code"]) if club else (B.RATING_MIN, "APL")
+    return (f'<div class="card"><div class="who"><div><div class="big">{ovr}</div>{e(code)}</div>'
+            f'<img src="{e(avatar)}" alt=""></div><h3>{e(name)}</h3><div class="stats">'
+            + "".join(f"<span><b>{v}</b>{k}</span>" for k, v in stats) + '</div><div class="foot">APL</div></div>')
 
 
 async def totw(request):
@@ -204,17 +204,17 @@ async def totw(request):
                 x[1] += p["so"]
         top = sorted(players.items(), key=lambda x: (-x[1][0], -x[1][1], x[0]))[:3]
         for n, (uid, (pts, so)) in enumerate([t for t in top if t[1][0] > 0], 1):
-            name, _ = await person(g, uid)
-            out += mcard(g, uid, name, (("Rank", n), ("Points", pts), ("Spot-ons", so)))
+            name, avatar = await person(g, uid)
+            out += mcard(g, uid, name, avatar, (("Rank", n), ("Points", pts), ("Spot-ons", so)))
     return page("/totw", title, f'<div class="grid">{out}</div>' if out else "<p>No Team of the Week yet.</p>")
 
 
 async def ballon(request):
     g, podium, rest = guild(), "", ""
     for n, r in enumerate(B.ballon_rows(g.id, B.get_season(g.id))[:10] if g else [], 1):
-        name, _ = await person(g, r["uid"])
+        name, avatar = await person(g, r["uid"])
         if n <= 3:
-            podium += mcard(g, r["uid"], name, (("Rank", n), ("Points", r["pts"]), ("Trophies", r["n"])))
+            podium += mcard(g, r["uid"], name, avatar, (("Rank", n), ("Points", r["pts"]), ("Trophies", r["n"])))
         else:
             rest += f"<tr><td>{n}</td><td>{e(name)}</td><td>{r['n']}</td><td><b>{r['pts']}</b></td></tr>"
     body = f'<div class="grid">{podium}</div>' if podium else "<p>No Ballon d'Or points yet.</p>"
@@ -279,7 +279,7 @@ def setup(bot_module):
                         web.get("/fixtures", fixtures), web.get("/leaderboard", leaderboard),
                         web.get("/totw", totw), web.get("/ballon", ballon), web.get("/reveal", reveal),
                         web.get("/logo.png", image), web.get("/pitch.jpg", image),
-                        web.get(r"/card/{uid:\d+}.png", card_image), web.get("/stadium.jpg", image)])
+                         web.get("/stadium.jpg", image)])
         runner = web.AppRunner(app)
         await runner.setup()
         port = int(os.getenv("PORT", "8080"))
