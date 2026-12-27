@@ -48,6 +48,25 @@ async def goldenboot(request):
     return W.page("/goldenboot", "Golden Boot Top 10", await top_ten(g, rows, "Spot-ons", "so"))
 
 
+async def leaderboard(request):
+    g, boxes, lines = W.guild(), "", ""
+    if g:
+        for n, r in enumerate(B.standings(g.id, "league", B.get_season(g.id)), 1):
+            rid = r["role_id"]
+            name, form = W.e(W.H.name_of(g.id, rid)), W.form_dots(g, rid)
+            if n <= 3:
+                club = B.registered_club(g.id, rid)
+                img = ""
+                if club and club["president_id"]:
+                    _, avatar = await W.person(g, club["president_id"])
+                    img = f'<img src="{W.e(avatar)}" alt="">'
+                boxes += f'<a class="p{n}" href="/club/{rid}"><strong>{n}</strong>{img}<span>{name}</span><b>{r["pts"]} pts</b>{form}</a>'
+            else:
+                lines += f'<a class="row" href="/club/{rid}"><strong>{n}</strong><span>{name}</span>{form}<b>{r["pts"]} pts</b></a>'
+    body = f'<div class="pod">{boxes}</div>{lines}' if boxes else "<p>No clubs yet.</p>"
+    return W.page("/leaderboard", "Leaderboard", body)
+
+
 async def cards_page(request):
     g, out = W.guild(), ""
     if g:
@@ -75,6 +94,7 @@ CSS = """
 .pod b,.row b{color:var(--gold)}
 .row{display:flex;gap:12px;align-items:center;padding:12px 16px;margin-bottom:8px;background:var(--panel);border:1px solid var(--line);border-radius:8px}
 .row span{flex:1;min-width:0;overflow-wrap:anywhere}
+.row .form{flex:none;gap:4px}.pod .form{gap:3px}.pod .form i,.row .form i{width:18px;height:18px;font-size:.7rem}
 """
 
 
@@ -91,7 +111,7 @@ def setup(bot_module):
     B = bot_module
     W.CSS += CSS
     W.NAV = W.NAV[:8] + (("/goldenboot", "Golden Boot"),) + W.NAV[8:]
-    W.ballon, W.cards_page = ballon, cards_page
+    W.ballon, W.cards_page, W.leaderboard = ballon, cards_page, leaderboard
 
     numbers = W.club_numbers
     def club_numbers(g, rid):   # player page and compare page
