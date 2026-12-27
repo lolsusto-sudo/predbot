@@ -19,6 +19,7 @@ B = None
 # Ballon d'Or weights
 PER_TROPHY = 0        # extra points for each trophy won, on top of the trophy's own points
 ACC_PER_POINT = 10    # 10% accuracy = 1 point
+RATING_SCALE = 250    # smaller = overalls climb faster (bot.py's own value is 1000)
 
 TEAMS = {"D": "DUBAI", "A": "AURA", "J": "JEET FC", "F": "FORAMEN MAGNIUM", "V": "VFC",
          "R": "RSA", "E": "VELVYNE", "P": "PUTA BARCA FC"}
@@ -157,6 +158,7 @@ def fixtures_embed(guild_id, season, number, scores=None):
 def setup(bot_module):
     global B
     B = bot_module
+    B.RATING_SCALE = RATING_SCALE
 
     # ── table
     old_standings, old_table_text = B.standings, B.table_text
