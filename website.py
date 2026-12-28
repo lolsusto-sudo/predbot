@@ -720,7 +720,7 @@ async def cards_page(request):
                 name = m.get("nick") or u.get("global_name") or u["username"]
                 pic = (f'https://cdn.discordapp.com/avatars/{u["id"]}/{u["avatar"]}.png?size=256'
                        if u.get("avatar") else "https://cdn.discordapp.com/embed/avatars/0.png")
-                               mine = [p for p in picks if p["user_id"] == int(u["id"])]
+                mine = [p for p in picks if p["user_id"] == int(u["id"])]
                 total = sum(p["points"] for p in mine)
                 stats = (("Avg pts", f"{total / max(1, len({p['md'] for p in mine})):.1f}"),
                          ("Predictions", len(mine)), ("Points", total),
