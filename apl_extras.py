@@ -230,8 +230,7 @@ def setup(bot_module):
             links.append((url, label))
     W.NAV = tuple(links)
     W.NAV = W.NAV[:9] + (("/goldenboot", "Golden Boot"),) + W.NAV[9:]
-    W.ballon, W.cards_page, W.leaderboard = ballon, cards_page, leaderboard
-
+    W.ballon, W.leaderboard = ballon, leaderboard
     numbers = W.club_numbers
     def club_numbers(g, rid):   # player page and compare page
         rows = numbers(g, rid)
