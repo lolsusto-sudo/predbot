@@ -721,7 +721,9 @@ async def cards_page(request):
                 pic = (f'https://cdn.discordapp.com/avatars/{u["id"]}/{u["avatar"]}.png?size=256'
                        if u.get("avatar") else "https://cdn.discordapp.com/embed/avatars/0.png")
                 mine = [p for p in picks if p["user_id"] == int(u["id"])]
-                stats = (("Predictions", len(mine)), ("Points", sum(p["points"] for p in mine)),
+                       total = sum(p["points"] for p in mine)
+                stats = (("Avg pts", f"{total / max(1, len({p['md'] for p in mine})):.1f}"),
+                         ("Predictions", len(mine)), ("Points", total),
                          ("Spot-ons", sum(p["so"] for p in mine)))
                 out += (f'<a href="/club/{c["role_id"]}"><div class="card"><div class="who"><div><div class="big">{ovr}</div>'
                         f'{e(c["code"])}</div><img loading="lazy" src="{pic}" alt=""></div><h3>{e(name)}</h3><div class="stats">'
