@@ -669,3 +669,21 @@ html.first .hero,html.first main>*,html.first .card,html.first article{animation
 @media(prefers-reduced-motion:reduce){#tn{display:none}}
 """
 INTRO = '<link rel="icon" type="image/png" href="/logo.png">' + INTRO
+# ---- tab icon fix ----
+_App = web.Application
+
+@web.middleware
+async def tab_icon(request, handler):
+    if request.path == "/favicon.ico":
+        return web.FileResponse(HERE / "logo.png")
+    res = await handler(request)
+    if isinstance(res, web.Response) and res.content_type == "text/html":
+        res.text = res.text.replace("</title>", '</title><link rel="icon" type="image/png" href="/logo.png?v=3">', 1)
+    return res
+
+def _app_with_icon(*args, **kwargs):
+    app = _App(*args, **kwargs)
+    app.middlewares.append(tab_icon)
+    return app
+
+web.Application = _app_with_icon
