@@ -627,3 +627,23 @@ def setup(bot_module):
                 for n, r in rows if str(current) in str(n)][:25]
 
     B.tree.add_command(group)
+# ---- cinematic tunnel intro (no flash) ----
+INTRO = """<div id="tn" aria-hidden="true">
+<div class="arches">""" + "".join(f'<i style="animation-delay:{n * .22 - 1.1:.2f}s"></i>' for n in range(10)) + """</div>
+<div class="words"><u>Predict</u><u>Compete</u><u>Win</u></div>
+<div class="beam l"></div><div class="beam r"></div><div class="floor"></div>
+<div class="pc"><img src="/logo.png" alt="" onerror="this.remove()"><b>APL</b><span>Astrals Prediction League</span></div></div>
+<script>(function(){var d=document.getElementById('tn'),h=document.documentElement,seen;
+try{seen=sessionStorage.getItem('intro');sessionStorage.setItem('intro','1')}catch(x){}
+if(seen){d.remove();return}
+h.classList.add('first');function done(){d.remove();h.classList.remove('first')}d.onclick=done;
+d.addEventListener('animationend',function(v){if(v.target===d)done()})})()</script>"""
+
+CSS += """
+#tn{position:fixed;inset:0;z-index:20;overflow:hidden;background:#030303;animation:tnout .9s 4.8s ease forwards}
+#tn>div,#tn i{position:absolute}
+.arches{left:50%;top:50%;animation:tnout .7s 2.2s forwards}
+.arches i{left:-35vmax;top:-30vmax;width:70vmax;height:60vmax;border:2px solid #d9ab3c;border-bottom:0;border-radius:45% 45% 0 0;box-shadow:0 -6px 40px #f5c54255,inset 0 8px 50px #f5c54226;opacity:0;animation:push 2.2s cubic-bezier(.5,0,.9,.5) infinite}
+@keyframes push{from{transform:scale(.06);opacity:0}45%{opacity:.8}to{transform:scale(2.6);opacity:0}}
+.words{left:0;right:0;bottom:16%;display:flex;justify-content:center;gap:clamp(14px,4vw,48px)}
+.words
