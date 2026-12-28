@@ -668,3 +668,4 @@ CSS += """
 html.first .hero,html.first main>*,html.first .card,html.first article{animation-delay:5s}
 @media(prefers-reduced-motion:reduce){#tn{display:none}}
 """
+INTRO = '<link rel="icon" type="image/png" href="/logo.png">' + INTRO
