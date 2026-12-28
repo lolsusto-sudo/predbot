@@ -152,7 +152,10 @@ CSS = """
 .pod img.logo{width:min(96px,80%);border-radius:0;object-fit:contain}.pod i.logo{font:4rem/1 sans-serif}
 .row img.logo{width:28px;height:28px;object-fit:contain}.row i.logo{font:1.4rem/1 sans-serif}
 .pod .form{display:flex;gap:3px}.pod .form i,.league .form i{width:19px;height:19px;font-size:.7rem}
-.form i:empty{background:#ffffff1f}
+.form i:empty{background:#ffffff1f;box-shadow:none!important}
+.league{background:none}
+.league td,.league th{border-bottom:1px solid var(--line)}.league th{opacity:1;font-weight:600}
+.league tr:hover td{background:none}.league .team img.logo{border-radius:0;margin:0}
 .league td,.league th{padding:8px 6px;white-space:nowrap}.league .form{gap:3px}
 .team{display:flex;align-items:center;gap:8px}.team .logo{width:30px;height:30px;object-fit:contain}
 """
@@ -231,6 +234,7 @@ def setup(bot_module):
     W.NAV = tuple(links)
     W.NAV = W.NAV[:9] + (("/goldenboot", "Golden Boot"),) + W.NAV[9:]
     W.ballon, W.leaderboard = ballon, leaderboard
+
     numbers = W.club_numbers
     def club_numbers(g, rid):   # player page and compare page
         rows = numbers(g, rid)
