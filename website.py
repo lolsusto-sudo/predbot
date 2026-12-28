@@ -598,3 +598,32 @@ CSS += """
 html.first .hero,html.first main>*,html.first .card,html.first article{animation-delay:4.5s}
 @media(prefers-reduced-motion:reduce){#walk{display:none}}
 """
+# ---- /delete news ----
+_old_setup = setup
+
+def setup(bot_module):
+    _old_setup(bot_module)
+    group = app_commands.Group(name="delete", description="(Admin) Delete things", guild_only=True,
+                               default_permissions=discord.Permissions(manage_guild=True))
+
+    def all_news(guild_id):   # oldest first, so the oldest is number 1
+        return B.q("SELECT id, title FROM news WHERE guild_id=? ORDER BY id", (guild_id,))
+
+    @group.command(name="news", description="(Admin) Delete a news post by number (1 = oldest)")
+    async def delete_news(i: discord.Interaction, number: int):
+        if not B.is_admin(i):
+            return await B.deny(i)
+        rows = all_news(i.guild.id)
+        if not 1 <= number <= len(rows):
+            return await i.response.send_message(f"No news with number {number}. There are {len(rows)} posts.",
+                                                 ephemeral=True)
+        B.ex("DELETE FROM news WHERE id=?", (rows[number - 1]["id"],))
+        await i.response.send_message(f"🗑️ Deleted news {number}: **{rows[number - 1]['title']}**", ephemeral=True)
+
+    @delete_news.autocomplete("number")
+    async def pick(i: discord.Interaction, current: str):
+        rows = list(enumerate(all_news(i.guild.id), 1))[::-1]
+        return [app_commands.Choice(name=f"{n}. {r['title']}"[:100], value=n)
+                for n, r in rows if str(current) in str(n)][:25]
+
+    B.tree.add_command(group)
