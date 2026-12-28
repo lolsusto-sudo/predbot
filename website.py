@@ -23,12 +23,15 @@ CURSOR = ("url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' wi
 
 PITCH = 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 1200 500\' preserveAspectRatio=\'xMidYMax slice\'%3E%3Cpath d=\'M240 0h45L-800 500H-1000z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M285 0h45L-600 500H-800z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M330 0h45L-400 500H-600z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M375 0h45L-200 500H-400z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M420 0h45L0 500H-200z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M465 0h45L200 500H0z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M510 0h45L400 500H200z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M555 0h45L600 500H400z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M600 0h45L800 500H600z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M645 0h45L1000 500H800z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M690 0h45L1200 500H1000z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M735 0h45L1400 500H1200z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M780 0h45L1600 500H1400z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M825 0h45L1800 500H1600z\' fill=\'%23155a2c\'/%3E%3Cpath d=\'M870 0h45L2000 500H1800z\' fill=\'%230f4a23\'/%3E%3Cpath d=\'M915 0h45L2200 500H2000z\' fill=\'%23155a2c\'/%3E%3Cg fill=\'none\' stroke=\'%23ffffff\' stroke-opacity=\'.35\' stroke-width=\'3\'%3E%3Cpath d=\'M300 30H900L1150 480H50zM172 260H1028\'/%3E%3Cellipse cx=\'600\' cy=\'260\' rx=\'150\' ry=\'60\'/%3E%3Cpath d=\'M500 30L470 110H730L700 30M360 480L400 390H800L840 480\'/%3E%3C/g%3E%3C/svg%3E")'
 
-INTRO = """<div id="intro" aria-hidden="true"><b>APL</b></div>
-<script>(function(){var d=document.getElementById('intro'),seen=false,h=document.documentElement;
+STAR = {"html": '<small>APL</small><b>★</b><strong>Astrals</strong>'}   # the league leader once known
+
+INTRO = """<div id="intro" aria-hidden="true"><div class="tun"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<div class="tease">__STAR__</div><div class="flash"></div><div class="walk"><div class="rays"></div><div class="star">__STAR__</div></div></div>
+<script>(function(){var d=document.getElementById('intro'),h=document.documentElement,seen=false;
 try{seen=sessionStorage.getItem('intro');sessionStorage.setItem('intro','1')}catch(x){}
-h.classList.add(seen?'next':'first');
-function done(){d.remove();h.classList.remove('first','next')}d.onclick=done;
-d.addEventListener('animationend',function(v){if(v.target===d)done()})})()</script>"""
+if(seen){d.remove();return}
+h.classList.add('first');d.onclick=function(){d.remove();h.classList.remove('first')};
+d.addEventListener('animationend',function(v){if(v.target===d)d.remove()})})()</script>"""
 
 CSS = """
 :root{--gold:#f5c542;--line:#6b5518;--panel:#10130f;color-scheme:dark}
@@ -69,7 +72,7 @@ summary{display:flex;justify-content:space-between;padding:10px 14px;font-weight
 .pick{display:flex;justify-content:space-between;gap:12px;padding:8px 14px;border-top:1px solid #ffffff14}.pick b{color:var(--gold)}
 .grid+.table{margin-top:24px}
 .Live{color:#ff5b5b;background:#4a1212}.table{overflow-x:auto}table{width:100%;border-collapse:collapse}td,th{padding:10px;border-bottom:1px solid var(--line);text-align:center}td:nth-child(2),th:nth-child(2){text-align:left}
-.hero,main>*,.card,article{animation:in .5s ease both}.card:nth-child(2n),article:nth-child(2n){animation-delay:.1s}.card:nth-child(3n){animation-delay:.18s}
+html.first .hero,html.first main>*,html.first .card,html.first article{animation:in .5s ease both}.card:nth-child(2n),article:nth-child(2n){animation-delay:.1s}.card:nth-child(3n){animation-delay:.18s}
 .load{position:fixed;top:0;left:0;height:3px;width:100%;z-index:9;background:var(--gold);transform-origin:left;animation:load .7s ease forwards}
 .dc{position:fixed;top:11px;right:14px;z-index:6;width:36px;height:36px;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;background:#050605;transition:box-shadow .2s,scale .2s}
 .dc img{width:21px}.dc:hover{box-shadow:0 0 16px var(--gold);scale:1.1}
@@ -93,13 +96,26 @@ select,button{font:inherit;background:var(--panel);color:#fff;border:1px solid v
 .form .W{background:#00985f}.form .L{background:#dd3636}.form .D{background:#8b9198}.form i:last-child{box-shadow:0 5px 0 -2px #fff}
 .shelf{display:flex;flex-wrap:wrap;justify-content:center;row-gap:24px}.shelf figure{width:150px;margin:0;text-align:center;border-bottom:12px solid #8a6412;box-shadow:0 10px 14px -8px #000}
 .shelf span{font-size:4.5rem;filter:drop-shadow(0 0 14px #f5c54299)}.shelf figcaption{padding:4px 6px 10px;font-size:.85rem}.shelf b{display:block;color:var(--gold)}
+.league{background:#1b1b1d;border-radius:10px}.league table{white-space:nowrap;font-size:.9rem}.league td,.league th{padding:7px 8px;border:0}
+.league th{opacity:.6;font-weight:400}.league tr:hover td{background:#ffffff0d}.league img{width:22px;height:22px;border-radius:50%;margin-right:8px;vertical-align:middle}
+.league .form{gap:6px}.league .form i{width:21px;height:21px;font-size:.75rem}.league .form i:last-child{box-shadow:0 4px 0 -2px #8b9198}
 @keyframes in{from{opacity:0;translate:0 14px}}@keyframes load{from{transform:scaleX(0)}80%{opacity:1}to{opacity:0}}
-#intro{position:fixed;inset:0;z-index:20;display:grid;place-items:center;background:linear-gradient(105deg,#7a5608,#f5c542 35%,#fff3b0 50%,#f5c542 65%,#7a5608);animation:wipe .9s 2.3s cubic-bezier(.7,0,.3,1) forwards}
-#intro b{font:italic 700 clamp(6rem,24vw,15rem) 'Barlow Condensed',sans-serif;color:#0a0b08;padding:0 .1em;animation:appear 1s .3s both}
-@keyframes appear{from{opacity:0;scale:.7;translate:-60px}}
-@keyframes wipe{from{clip-path:polygon(0 0,130% 0,100% 100%,0 100%)}to{clip-path:polygon(130% 0,130% 0,100% 100%,100% 100%)}}
-.next #intro{animation-duration:.6s;animation-delay:0s}.next #intro b{display:none}
-html.first .hero,html.first main>*,html.first .card,html.first article{animation-delay:2.6s}
+#intro{position:fixed;inset:0;z-index:20;overflow:hidden;background:#020303;animation:leave .6s 4.4s forwards}
+#intro>div{position:absolute;inset:0;display:grid;place-items:center;place-content:center}
+.tun i{position:absolute;left:50%;top:50%;width:40vmax;height:28vmax;translate:-50% -50%;border:6px solid var(--gold);border-bottom-width:1px;border-radius:50% 50% 8px 8px;box-shadow:0 0 30px var(--gold),inset 0 0 30px #f5c54266;opacity:0;animation:rush 1.2s linear 2}
+.tun i:nth-child(2){animation-delay:.2s}.tun i:nth-child(3){animation-delay:.4s}.tun i:nth-child(4){animation-delay:.6s}.tun i:nth-child(5){animation-delay:.8s}.tun i:nth-child(6){animation-delay:1s}
+@keyframes rush{from{scale:.05;opacity:0}30%{opacity:1}to{scale:4;opacity:0}}
+.tease{text-align:center;font:700 5rem 'Barlow Condensed',sans-serif;color:var(--gold);text-shadow:0 0 30px var(--gold)}
+.tease>*{display:block;opacity:0;grid-area:1/1}.tease small{font-size:1em;animation:blink .6s .9s}.tease b{animation:blink .6s 1.6s}.tease strong,.tease img{display:none}
+@keyframes blink{from{opacity:0;scale:.5}30%,70%{opacity:1;scale:1.2}to{opacity:0;scale:2}}
+.flash{background:#fff8dc;opacity:0;animation:flash .8s 2.2s}@keyframes flash{30%{opacity:1}}
+.walk{opacity:0;animation:walk 1.1s 2.5s cubic-bezier(.2,.8,.2,1) forwards}@keyframes walk{from{opacity:0;scale:.15;translate:0 8vh}to{opacity:1;scale:1}}
+.rays{position:absolute;width:160vmax;height:160vmax;background:repeating-conic-gradient(#f5c54233 0 6deg,transparent 6deg 18deg);mask-image:radial-gradient(#000,transparent 65%);animation:spin 14s linear infinite}@keyframes spin{to{rotate:360deg}}
+.star{position:relative;width:250px;text-align:center;padding:22px 16px 46px;background:linear-gradient(135deg,#2a2208,#0a0b08 55%,#3a2f0c);border:3px solid var(--gold);clip-path:polygon(9% 0,91% 0,100% 8%,100% 86%,50% 100%,0 86%,0 8%)}
+.star>*{display:block;margin:auto}.star small{color:var(--gold);font-size:1.2rem}.star b{font:700 4.5rem/1 'Barlow Condensed',sans-serif}.star strong{font:700 1.8rem 'Barlow Condensed',sans-serif;overflow-wrap:anywhere}
+.star img{width:110px;height:110px;border-radius:50%;border:2px solid var(--gold);margin:8px auto}
+@keyframes leave{to{opacity:0;visibility:hidden}}
+html.first .hero,html.first main>*,html.first .card,html.first article{animation-delay:4.5s}
 @media(prefers-reduced-motion:reduce){#intro{display:none}*{animation:none!important;transition:none!important}.load{display:none}}
 @media(pointer:fine){body,summary{cursor:CUR,auto}a,a *,summary,summary *{cursor:CUR,pointer}}
 """.replace("CUR", CURSOR).replace("PITCH", PITCH)
@@ -133,7 +149,7 @@ def page(path, title, body):
     return web.Response(content_type="text/html", text=f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · APL</title>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:ital,wght@0,700;1,700&display=swap" rel="stylesheet">
-<style>{CSS}</style>{INTRO}<div class="load"></div><nav class="top">{links(NAV)}</nav>{join}
+<style>{CSS}</style>{INTRO.replace("__STAR__", STAR["html"])}<nav class="top">{links(NAV)}</nav>{join}
 <header class="hero">{logo}<div><h1>Astrals <span>Prediction League</span></h1><div class="motto">PREDICT • COMPETE • WIN</div></div></header>
 <nav class="tabs">{links([x for x in NAV if x[0] in ("/news", "/cards", "/fixtures")])}</nav><main><h2>{title}</h2>{body}</main>{JS}</html>""")
 
@@ -164,6 +180,8 @@ def feed(items):
 
 async def news(request):
     g = guild()
+    if g:
+        await set_star(g)
     items = await stories(g) if g else []
     home = request.path == "/"
     return page(request.path, "Latest news" if home else "News", (await highlights(g) if home and g else "") + feed(items[:5 if home else 30]))
@@ -216,9 +234,20 @@ async def fixtures(request):
 async def leaderboard(request):
     g, rows = guild(), ""
     if g:
+        server = B.bot.get_guild(g.id)
         for n, r in enumerate(B.standings(g.id, "league", B.get_season(g.id)), 1):
-            rows += f"<tr><td>{n}</td><td>{e(H.name_of(g.id, r['role_id']))}</td><td>{form_dots(g, r['role_id'])}</td><td><b>{r['pts']}</b></td></tr>"
-    return page("/leaderboard", "Leaderboard", f'<div class="table"><table><tr><th>#</th><th>Club</th><th>Form</th><th>Points</th></tr>{rows}</table></div>')
+            rid = r["role_id"]
+            role, club = server.get_role(rid), B.registered_club(g.id, rid)
+            badge = str(role.display_icon.url) if role and hasattr(role.display_icon, "url") else ""
+            if not badge and club and club["president_id"]:
+                badge = (await person(g, club["president_id"]))[1]
+            h = "w" in r.keys()
+            vals = (r["p"], r["w"], r["d"], r["l"], f"{r['pf']}-{r['pa']}", f"{r['pd']:+}" if r["pd"] else 0) if h else ["-"] * 6
+            img = f'<img src="{e(badge)}" alt="">' if badge else ""
+            rows += (f"<tr><td>{n}</td><td>{img}{e(H.name_of(g.id, rid))}</td>" + "".join(f"<td>{v}</td>" for v in vals)
+                     + f"<td><b>{r['pts']}</b></td><td>{form_dots(g, rid)}</td></tr>")
+    head = "".join(f"<th>{c}</th>" for c in ("#", "Club", "MP", "W", "D", "L", "PF-PA", "PD", "Pts", "Form"))
+    return page("/leaderboard", "Leaderboard", f'<div class="table league"><table><tr>{head}</tr>{rows}</table></div>')
 
 
 def mcard(g, uid, name, avatar, stats):
@@ -369,6 +398,17 @@ def form_dots(g, rid):
                 mine, theirs = scores.get(rid, 0), scores.get(b if rid == a else a, 0)
                 out.append("W" if mine > theirs else "L" if mine < theirs else "D")
     return '<span class="form">' + "".join(f'<i class="{r}">{r}</i>' for r in out[-5:]) + "</span>" if out else "-"
+
+
+async def set_star(g):
+    """Card that walks out in the intro: the club top of the table."""
+    for r in B.standings(g.id, "league", B.get_season(g.id)):
+        club = B.registered_club(g.id, r["role_id"])
+        if club and club["president_id"]:
+            name, avatar = await person(g, club["president_id"])
+            STAR["html"] = (f'<small>{e(club["code"])}</small><b>{B.club_rating(g.id, club["role_id"])}</b>'
+                            f'<img src="{e(avatar)}" alt=""><strong>{e(name)}</strong>')
+            return
 
 
 async def highlights(g):
@@ -560,44 +600,8 @@ def setup(bot_module):
         await web.TCPSite(runner, "0.0.0.0", port).start()
         B.log.info("Website running on port %s", port)
     B.bot.setup_hook = setup_hook
-          # ---- Walkout intro: paste at the very bottom of website.py ----
-INTRO = """<div id="walk" aria-hidden="true">
-<div class="tun">""" + "".join(f'<i style="animation-delay:{n * -.2:.1f}s"></i>' for n in range(8)) + """</div>
-<div class="end"></div><u>PREDICT</u><u>COMPETE</u><u>WIN</u><div class="flash"></div>
-<div class="rays"></div><div class="fc"><b>APL</b><span>Astrals Prediction League</span></div><small>Tap to skip</small></div>
-<script>(function(){var d=document.getElementById('walk'),h=document.documentElement,seen;
-try{seen=sessionStorage.getItem('intro');sessionStorage.setItem('intro','1')}
-catch(x){seen=document.referrer.indexOf(location.origin)===0}
-if(seen){d.remove();return}
-h.classList.add('first');
-function done(){d.remove();h.classList.remove('first')}d.onclick=done;
-d.addEventListener('animationend',function(v){if(v.target===d)done()})})()</script>"""
 
-CSS += """
-#walk{position:fixed;inset:0;z-index:20;overflow:hidden;background:#000;animation:out .5s 4.5s forwards}
-#walk>*,.tun i{position:absolute}
-#walk>:not(small){left:50%;top:50%;translate:-50% -50%}
-.tun{width:0;height:0;animation:gone .1s 2.3s forwards}
-.tun i{left:-30vmax;top:-30vmax;width:60vmax;height:60vmax;border:1.4vmax solid #f5c542;border-bottom:0;border-radius:50% 50% 0 0;box-shadow:0 0 4vmax #f5c542,inset 0 0 4vmax #f5c542;opacity:0;animation:rush 1.6s cubic-bezier(.6,0,1,.6) infinite}
-#walk>.end{width:60vmax;height:60vmax;border-radius:50%;background:radial-gradient(#fff,#fff3b0 12%,#f5c54266 30%,transparent 65%);animation:near 2.3s ease-in both}
-#walk u{font:italic 700 clamp(3.5rem,15vw,9rem) 'Barlow Condensed',sans-serif;text-decoration:none;text-shadow:0 0 30px #000,0 0 12px #000;opacity:0;animation:word .65s forwards}
-#walk u:nth-of-type(1){animation-delay:.2s}#walk u:nth-of-type(2){animation-delay:.85s}#walk u:nth-of-type(3){animation-delay:1.5s}
-#walk>.flash{width:100%;height:100%;background:#fff;opacity:0;animation:flash .8s 2.05s forwards}
-#walk>.rays{width:200vmax;height:200vmax;border-radius:50%;background:repeating-conic-gradient(#f5c54255 0 6deg,transparent 6deg 18deg);-webkit-mask:radial-gradient(#000,transparent 65%);mask:radial-gradient(#000,transparent 65%);opacity:0;animation:gone .6s 2.3s reverse forwards,spin 8s linear infinite}
-#walk>.fc{width:min(260px,65vw);aspect-ratio:5/7;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;color:#171100;background:linear-gradient(135deg,#a97c12,#fff3b0 45%,#f5c542 60%,#8a6412);clip-path:polygon(9% 0,91% 0,100% 8%,100% 86%,50% 100%,0 86%,0 8%);opacity:0;animation:walk 1.1s 2.35s cubic-bezier(.2,.9,.3,1.15) forwards}
-.fc b{font:italic 700 6.5rem/1 'Barlow Condensed',sans-serif;padding-right:.1em}.fc span{font-weight:600;padding:0 24px}
-#walk>small{bottom:calc(20px + env(safe-area-inset-bottom,0px));width:100%;text-align:center}
-@keyframes rush{from{transform:scale(.04);opacity:0}30%{opacity:.9}to{transform:scale(4);opacity:.2}}
-@keyframes near{from{scale:.1}to{scale:2}}
-@keyframes word{from{opacity:0;scale:.4}25%,75%{opacity:1;scale:1}to{opacity:0;scale:1.8}}
-@keyframes flash{35%{opacity:1}to{opacity:0}}
-@keyframes gone{to{opacity:0;visibility:hidden}}
-@keyframes spin{to{rotate:360deg}}
-@keyframes walk{from{opacity:0;transform:perspective(900px) translateY(25vh) rotateY(540deg) scale(.2)}to{opacity:1;transform:none}}
-@keyframes out{to{opacity:0;visibility:hidden}}
-html.first .hero,html.first main>*,html.first .card,html.first article{animation-delay:4.5s}
-@media(prefers-reduced-motion:reduce){#walk{display:none}}
-"""
+
 # ---- /delete news ----
 _old_setup = setup
 
@@ -615,8 +619,7 @@ def setup(bot_module):
             return await B.deny(i)
         rows = all_news(i.guild.id)
         if not 1 <= number <= len(rows):
-            return await i.response.send_message(f"No news with number {number}. There are {len(rows)} posts.",
-                                                 ephemeral=True)
+            return await i.response.send_message(f"No news with number {number}. There are {len(rows)} posts.", ephemeral=True)
         B.ex("DELETE FROM news WHERE id=?", (rows[number - 1]["id"],))
         await i.response.send_message(f"🗑️ Deleted news {number}: **{rows[number - 1]['title']}**", ephemeral=True)
 
@@ -627,8 +630,10 @@ def setup(bot_module):
                 for n, r in rows if str(current) in str(n)][:25]
 
     B.tree.add_command(group)
-# ---- cinematic tunnel intro (no flash) ----
-INTRO = """<div id="tn" aria-hidden="true">
+
+
+# ---- cinematic tunnel intro (no flash) + tab icon ----
+INTRO = """<link rel="icon" type="image/png" href="/logo.png"><div id="tn" aria-hidden="true">
 <div class="arches">""" + "".join(f'<i style="animation-delay:{n * .22 - 1.1:.2f}s"></i>' for n in range(10)) + """</div>
 <div class="words"><u>Predict</u><u>Compete</u><u>Win</u></div>
 <div class="beam l"></div><div class="beam r"></div><div class="floor"></div>
@@ -646,4 +651,20 @@ CSS += """
 .arches i{left:-35vmax;top:-30vmax;width:70vmax;height:60vmax;border:2px solid #d9ab3c;border-bottom:0;border-radius:45% 45% 0 0;box-shadow:0 -6px 40px #f5c54255,inset 0 8px 50px #f5c54226;opacity:0;animation:push 2.2s cubic-bezier(.5,0,.9,.5) infinite}
 @keyframes push{from{transform:scale(.06);opacity:0}45%{opacity:.8}to{transform:scale(2.6);opacity:0}}
 .words{left:0;right:0;bottom:16%;display:flex;justify-content:center;gap:clamp(14px,4vw,48px)}
-.words
+.words u{text-decoration:none;text-transform:uppercase;letter-spacing:.4em;color:#f3e2ae;font:700 clamp(1rem,3vw,1.7rem) 'Barlow Condensed',sans-serif;opacity:0;animation:word2 1.6s .3s ease forwards}
+.words u:nth-child(2){animation-delay:.65s}.words u:nth-child(3){animation-delay:1s}
+@keyframes word2{from{opacity:0;translate:0 12px}30%,70%{opacity:1;translate:0}to{opacity:0}}
+.beam{top:-12vh;width:34vmax;height:120vh;background:linear-gradient(#fff3c455,#f5c54211 70%,transparent);clip-path:polygon(46% 0,54% 0,100% 100%,0 100%);filter:blur(14px);transform-origin:50% 0;opacity:0;animation:beam 1.8s 2.3s ease forwards}
+.beam.l{left:0;--a:-26deg}.beam.r{right:0;--a:26deg}
+@keyframes beam{from{opacity:0;rotate:0deg}to{opacity:1;rotate:var(--a)}}
+.floor{left:50%;bottom:8%;translate:-50% 0;width:80vmin;height:14vmin;border-radius:50%;background:radial-gradient(#f5c54266,transparent 70%);opacity:0;animation:word3 1s 2.6s forwards}
+@keyframes word3{to{opacity:1}}
+#tn>.pc{left:50%;top:48%;translate:-50% -50%;width:min(280px,68vw);aspect-ratio:5/7;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;background:linear-gradient(150deg,#2c2409,#0a0b08 45%,#0a0b08 65%,#3a2f0c);border:2px solid #f5c542;clip-path:polygon(9% 0,91% 0,100% 8%,100% 86%,50% 100%,0 86%,0 8%);opacity:0;animation:rise2 1.6s 2.5s cubic-bezier(.16,.8,.24,1) forwards}
+.pc img{width:75%}.pc b{font:italic 700 3.4rem/1 'Barlow Condensed',sans-serif;color:#f5c542;padding-right:.1em}.pc span{font-size:.75rem;letter-spacing:.2em;text-transform:uppercase}
+.pc::after{content:"";position:absolute;inset:0;background:linear-gradient(115deg,transparent 40%,#fff3c455 50%,transparent 60%);translate:-110% 0;animation:sheen 1.1s 3.7s ease forwards}
+@keyframes rise2{from{opacity:0;transform:translateY(16vh) scale(.82);filter:brightness(0)}45%{opacity:1;filter:brightness(.25)}to{opacity:1;transform:none;filter:none}}
+@keyframes sheen{to{translate:110% 0}}
+@keyframes tnout{to{opacity:0;visibility:hidden}}
+html.first .hero,html.first main>*,html.first .card,html.first article{animation-delay:5s}
+@media(prefers-reduced-motion:reduce){#tn{display:none}}
+"""
