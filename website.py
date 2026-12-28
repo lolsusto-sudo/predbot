@@ -687,3 +687,44 @@ def _app_with_icon(*args, **kwargs):
     return app
 
 web.Application = _app_with_icon
+# ---- cards for every club member ----
+MEMBERS = {"at": 0, "list": []}
+
+async def all_members(g):
+    if time.time() - MEMBERS["at"] > 600:
+        found, after = [], None
+        while True:
+            batch = await B.bot.http.get_members(g.id, 1000, after)
+            found += batch
+            if len(batch) < 1000:
+                break
+            after = batch[-1]["user"]["id"]
+        MEMBERS.update(at=time.time(), list=found)
+    return MEMBERS["list"]
+
+async def cards_page(request):
+    g, out = guild(), ""
+    if g:
+        try:
+            members = await all_members(g)
+        except discord.HTTPException:
+            B.log.exception("Cannot list members: is Server Members Intent on?")
+            return page("/cards", "Player Cards", "<p>Member cards are unavailable right now.</p>")
+        picks = B.finished_picks(g.id, B.get_season(g.id))
+        for c in B.q("SELECT * FROM clubs WHERE guild_id=? ORDER BY code", (g.id,)):
+            ovr = B.club_rating(g.id, c["role_id"])
+            for m in members:
+                u = m["user"]
+                if u.get("bot") or str(c["role_id"]) not in m["roles"]:
+                    continue
+                name = m.get("nick") or u.get("global_name") or u["username"]
+                pic = (f'https://cdn.discordapp.com/avatars/{u["id"]}/{u["avatar"]}.png?size=256'
+                       if u.get("avatar") else "https://cdn.discordapp.com/embed/avatars/0.png")
+                mine = [p for p in picks if p["user_id"] == int(u["id"])]
+                stats = (("Predictions", len(mine)), ("Points", sum(p["points"] for p in mine)),
+                         ("Spot-ons", sum(p["so"] for p in mine)))
+                out += (f'<a href="/club/{c["role_id"]}"><div class="card"><div class="who"><div><div class="big">{ovr}</div>'
+                        f'{e(c["code"])}</div><img loading="lazy" src="{pic}" alt=""></div><h3>{e(name)}</h3><div class="stats">'
+                        + "".join(f"<span><b>{v}</b>{k}</span>" for k, v in stats)
+                        + '</div><div class="foot">APL</div></div></a>')
+    return page("/cards", "Player Cards", f'<div class="grid">{out}</div>' if out else "<p>No club members yet.</p>")
