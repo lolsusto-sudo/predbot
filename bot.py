@@ -633,11 +633,61 @@ async def on_app_error(i: discord.Interaction, error):
         await i.response.send_message(msg, ephemeral=True)
 
 
+# ───────────── BIG MATCHDAYS (Discord allows only 5 boxes per pop-up) ─────────────
+MAX_MATCHES, PAGE = 100, 5
+RESULT_DRAFTS = {}   # matchday id -> {match id: (home, away)} until every score is in
+
+def chunks(blocks, limit=3500, sep="\n"):
+    """Join text blocks into pieces that fit inside one Discord embed."""
+    out, cur = [], ""
+    for b in blocks:
+        if cur and len(cur) + len(sep) + len(b) > limit:
+            out.append(cur)
+            cur = ""
+        cur = cur + sep + b if cur else b
+    return out + [cur] if cur else out
+
+
+class PageButtons(discord.ui.View):
+    """One button per group of 5 matches. `done` holds the match ids already filled in."""
+    def __init__(self, matches, done, make_modal):
+        super().__init__(timeout=900)
+        for start in range(0, len(matches), PAGE):
+            group = matches[start:start + PAGE]
+            full = all(m["id"] in done for m in group)
+            button = discord.ui.Button(label=f"{start + 1}-{start + len(group)}" + (" ✓" if full else ""),
+                                       style=discord.ButtonStyle.success if full else discord.ButtonStyle.primary)
+            button.callback = self.opener(group, make_modal)
+            self.add_item(button)
+
+    @staticmethod
+    def opener(group, make_modal):
+        async def callback(i: discord.Interaction):
+            await i.response.send_modal(make_modal(group))
+        return callback
+
+
+def lockin_pages(comp, club, md, matches):
+    done = {r["match_id"] for r in q("SELECT match_id FROM predictions WHERE role_id=?", (club["role_id"],))}
+    def make_modal(group):
+        existing = {p["match_id"]: p for p in q(
+            "SELECT * FROM predictions WHERE role_id=? AND match_id IN (%s)" % ",".join("?" * len(group)),
+            [club["role_id"]] + [m["id"] for m in group])}
+        return LockinModal(comp, club, md, group, existing, matches)
+    return PageButtons(matches, done, make_modal)
+
+
+def result_pages(comp, md, matches):
+    return PageButtons(matches, RESULT_DRAFTS.get(md["id"], {}),
+                       lambda group: ResultsModal(comp, md, group, matches))
+
+
 # ───────────── LOCK IN (any club member) ─────────────
 class LockinModal(discord.ui.Modal):
-    def __init__(self, comp, club, md, matches, existing):
+    def __init__(self, comp, club, md, matches, existing, all_matches=None):
         super().__init__(title=f"Lock in • {COMPS[comp]['label']} MD{md['number']}"[:45])
         self.club, self.fields = club, []
+        self.comp, self.md, self.all_matches = comp, md, all_matches or matches
         for m in matches:
             e = existing.get(m["id"])
             ti = discord.ui.TextInput(
@@ -675,7 +725,9 @@ class LockinModal(discord.ui.Modal):
         await i.response.send_message(
             embed=discord.Embed(title="🔒 Lock-in", description="\n".join(ok + bad) or "Nothing entered.",
                                 color=0x2ECC71 if not bad else 0xE67E22),
-            ephemeral=True)
+            ephemeral=True,
+            **({"view": lockin_pages(self.comp, self.club, self.md, self.all_matches)}
+               if len(self.all_matches) > PAGE else {}))
 
 
 async def lockin_flow(i: discord.Interaction, comp: str):
@@ -691,11 +743,13 @@ async def lockin_flow(i: discord.Interaction, comp: str):
     matches = [m for m in q("SELECT * FROM matches WHERE matchday_id=? ORDER BY idx", (md["id"],)) if deadline_of(m) > now]
     if not matches:
         return await i.response.send_message("⏰ Predictions are closed for this matchday.", ephemeral=True)
+    if len(matches) > PAGE:
+        return await i.response.send_message("Pick which matches to predict:",
+                                             view=lockin_pages(comp, club, md, matches), ephemeral=True)
     existing = {p["match_id"]: p for p in q(
         "SELECT * FROM predictions WHERE role_id=? AND match_id IN (%s)" % ",".join("?" * len(matches)),
         [club["role_id"]] + [m["id"] for m in matches])}
     await i.response.send_modal(LockinModal(comp, club, md, matches, existing))
-
 
 @tree.command(name="lockin", description="Lock in your league predictions (any club member)")
 async def lockin(i: discord.Interaction):
@@ -718,7 +772,7 @@ async def viewlockin(i: discord.Interaction):
     if not club:
         return await i.response.send_message("You don't have a club role.", ephemeral=True)
     emb = discord.Embed(title=f"🔎 Lock-ins • {club['code']}", color=0x9B59B6)
-    shown = False
+    shown, pages = False, []
     for comp, info in COMPS.items():
         md = open_matchday(i.guild.id, comp)
         if not md:
@@ -735,11 +789,16 @@ async def viewlockin(i: discord.Interaction):
             tag = "🔒" if deadline_of(m) <= time.time() else "⏳"
             what = f"{fmt_pred(p)} · by <@{p['user_id']}>" if p else "*not locked in*"
             lines.append(f"{tag} **{m['home']} vs {m['away']}**\n└ {what} · closes <t:{deadline_of(m)}:R>")
-        emb.add_field(name=f"{info['emoji']} {info['label']} • Matchday {md['number']}", value="\n".join(lines), inline=False)
+        for text in chunks(lines):
+            pages.append(discord.Embed(title=f"{info['emoji']} {info['label']} • Matchday {md['number']} • {club['code']}",
+                                       description=text, color=0x9B59B6))
         shown = True
     if not shown:
         emb.description = "No open matchdays right now."
-    await i.response.send_message(embed=emb, ephemeral=True)
+        pages = [emb]
+    await i.response.send_message(embed=pages[0], ephemeral=True)
+    for page in pages[1:]:
+        await i.followup.send(embed=page, ephemeral=True)
 
 
 # ───────────── SEND MATCHDAY ─────────────
@@ -749,7 +808,13 @@ class SendMatchdayModal(discord.ui.Modal):
         label="Matches (one per line:  Home vs Away | time)",
         style=discord.TextStyle.paragraph,
         placeholder="Arsenal vs Chelsea | 20:00\nLiverpool vs Man City | 8:30pm",
-        max_length=1000)
+        max_length=4000)
+    more1 = discord.ui.TextInput(label="More matches (optional)", style=discord.TextStyle.paragraph,
+                                 required=False, max_length=4000)
+    more2 = discord.ui.TextInput(label="Even more matches (optional)", style=discord.TextStyle.paragraph,
+                                 required=False, max_length=4000)
+    more3 = discord.ui.TextInput(label="Last box (optional)", style=discord.TextStyle.paragraph,
+                                 required=False, max_length=4000)
 
     def __init__(self, comp, day=None):
         super().__init__(title=f"Send {COMPS[comp]['label']} matchday")
@@ -761,7 +826,8 @@ class SendMatchdayModal(discord.ui.Modal):
             return await i.response.send_message(
                 "⚠️ There's still an open matchday. Use `/matchdaygameresults` or `/cancelmatchday` first.", ephemeral=True)
         parsed, errors = [], []
-        for n, line in enumerate([l for l in self.matches.value.splitlines() if l.strip()], 1):
+        for n, line in enumerate([l for box in (self.matches, self.more1, self.more2, self.more3)
+                                 for l in box.value.splitlines() if l.strip()], 1):
             if "|" not in line:
                 errors.append(f"Line {n}: missing `| time`")
                 continue
@@ -778,10 +844,10 @@ class SendMatchdayModal(discord.ui.Modal):
                 parsed.append((sides[0].strip(), sides[1].strip(), ko))
         if not parsed:
             errors.append("No matches found.")
-        if len(parsed) > 5:
-            errors.append("Max 5 matches per matchday (Discord pop-up limit).")
+        if len(parsed) > MAX_MATCHES:
+            errors.append(f"Max {MAX_MATCHES} matches per matchday.")
         if errors:
-            return await i.response.send_message("❌ " + "\n❌ ".join(errors), ephemeral=True)
+            return await i.response.send_message(("❌ " + "\n❌ ".join(errors))[:1900], ephemeral=True)
 
         season = get_season(i.guild.id)
         if self.number.value.strip().isdigit():
@@ -798,15 +864,16 @@ class SendMatchdayModal(discord.ui.Modal):
         info = COMPS[comp]
         lines = [f"**{h}** vs **{a}**\n🕒 <t:{ko}:F> · 🇵🇱 {pl_time(ko)} (Poland)\n"
                  f"🔒 locks <t:{ko - DEADLINE_MIN * 60}:R> · 🇵🇱 {pl_time(ko - DEADLINE_MIN * 60)}" for h, a, ko in parsed]
-        emb = discord.Embed(title=f"{info['emoji']} {info['title']} • MATCHDAY {num}",
-                            description="\n\n".join(lines), color=info["color"])
-        emb.add_field(name="How to play",
-                      value=f"Anyone in a club can use {info['cmd']} to lock in **two** scorelines per match for their club (same outcome).\n"
-                            f"Predictions close **{DEADLINE_MIN} min before kickoff**. Check yours with `/viewlockin`.",
-                      inline=False)
-        emb.set_footer(text=f"{LEAGUE_NAME} ENGINE • Season {season}")
-        await i.response.send_message(embed=emb)
-
+        pages = [discord.Embed(title=f"{info['emoji']} {info['title']} • MATCHDAY {num}",
+                               description=text, color=info["color"]) for text in chunks(lines, sep="\n\n")]
+        pages[-1].add_field(name="How to play",
+                            value=f"Anyone in a club can use {info['cmd']} to lock in **two** scorelines per match for their club (same outcome).\n"
+                                  f"Predictions close **{DEADLINE_MIN} min before kickoff**. Check yours with `/viewlockin`.",
+                            inline=False)
+        pages[-1].set_footer(text=f"{LEAGUE_NAME} ENGINE • Season {season}")
+        await i.response.send_message(embed=pages[0])
+        for page in pages[1:]:
+            await i.followup.send(embed=page)
 
 @tree.command(name="sendmatchday", description="(Admin) Post a new matchday")
 @app_commands.describe(competition="League, UCL or NL (default League)",
@@ -831,24 +898,37 @@ async def sendmatchday(i: discord.Interaction, competition: str = "league", day:
 
 # ───────────── RESULTS ─────────────
 class ResultsModal(discord.ui.Modal):
-    def __init__(self, comp, md, matches):
+    def __init__(self, comp, md, matches, all_matches=None):
         super().__init__(title=f"Results • {COMPS[comp]['label']} MD{md['number']}"[:45])
         self.comp, self.md, self.fields = comp, md, []
+        self.all_matches = all_matches or matches
+        draft = RESULT_DRAFTS.get(md["id"], {})
         for m in matches:
-            ti = discord.ui.TextInput(label=f"{m['home']} vs {m['away']}"[:45], placeholder="Final score, e.g. 2-1", max_length=7)
+            old = draft.get(m["id"])
+            ti = discord.ui.TextInput(label=f"{m['home']} vs {m['away']}"[:45], placeholder="Final score, e.g. 2-1",
+                                      default=f"{old[0]}-{old[1]}" if old else None, max_length=7)
             self.add_item(ti)
             self.fields.append((m, ti))
 
     async def on_submit(self, i: discord.Interaction):
-        results, errors = [], []
+        entered, errors = {}, []
         for m, ti in self.fields:
             f = SCORE_RE.fullmatch(ti.value.strip())
             if not f:
                 errors.append(f"❌ {m['home']} vs {m['away']}: `{ti.value}` isn't a score like `2-1`")
             else:
-                results.append((m, (int(f.group(1)), int(f.group(2)))))
-        if errors:
-            return await i.response.send_message("\n".join(errors), ephemeral=True)
+                entered[m["id"]] = (int(f.group(1)), int(f.group(2)))
+        if q1("SELECT status FROM matchdays WHERE id=?", (self.md["id"],))["status"] != "open":
+            return await i.response.send_message("That matchday is already closed.", ephemeral=True)
+        draft = RESULT_DRAFTS.setdefault(self.md["id"], {})
+        draft.update(entered)
+        left = sum(m["id"] not in draft for m in self.all_matches)
+        if errors or left:
+            note = "\n".join(errors + [f"**{left}** match(es) still need a score."])
+            more = {"view": result_pages(self.comp, self.md, self.all_matches)} if len(self.all_matches) > PAGE else {}
+            return await i.response.send_message(note, ephemeral=True, **more)
+        results = [(m, draft[m["id"]]) for m in self.all_matches]
+        RESULT_DRAFTS.pop(self.md["id"])
         await i.response.defer(ephemeral=True)
 
         guild, md, comp = i.guild, self.md, self.comp
@@ -878,10 +958,9 @@ class ResultsModal(discord.ui.Modal):
         table = standings(guild.id, comp, season)
 
         # 1) matchday results (its own message, results channel)
-        emb = discord.Embed(
-            title=f"{info['emoji']} {info['title']} • MATCHDAY {md['number']} RESULTS",
-            description="**FINAL SCORES**\n" + "\n".join(f"▫️ {m['home']} **{h} – {a}** {m['away']}" for m, (h, a) in results),
-            color=info["color"], timestamp=datetime.now(timezone.utc))
+        title = f"{info['emoji']} {info['title']} • MATCHDAY {md['number']} RESULTS"
+        score_pages = chunks(["**FINAL SCORES**"] + [f"▫️ {m['home']} **{h} – {a}** {m['away']}" for m, (h, a) in results])
+        pages = [discord.Embed(title=title, description=text, color=info["color"]) for text in score_pages]
         tiers = {}
         for c in clubs:
             pts, so = scores[c["role_id"]]
@@ -889,10 +968,17 @@ class ResultsModal(discord.ui.Modal):
         icons = ["🔥", "⚡", "✨", "🌙", "💤"]
         for n, pts in enumerate(sorted(tiers, reverse=True)):
             rows = sorted(tiers[pts], key=lambda t: (-t[0], t[1]["code"]))
-            val = "  ".join(f"<@&{c['role_id']}>" + (f" {'⭐' * so}" if so else "") for so, c in rows)
-            emb.add_field(name=f"{icons[min(n, len(icons) - 1)]} {pts} POINTS", value=val[:1024], inline=False)
-        emb.set_footer(text=f"⭐ = Spot On (+{PTS_SPOT_ON}) • {LEAGUE_NAME} ENGINE")
-        notes = [await post_to(i, RESULT_CHANNELS[comp], "Matchday results", embed=emb)]
+            val = "  ".join(f"<@&{c['role_id']}>" + (f" {'⭐' * so}" if 0 < so <= 5 else f" ⭐×{so}" if so else "")
+                            for so, c in rows)
+            if n % 5 == 0:
+                pages.append(discord.Embed(color=info["color"]))
+            pages[-1].add_field(name=f"{icons[min(n, len(icons) - 1)]} {pts} POINTS", value=val[:1024], inline=False)
+        pages[-1].set_footer(text=f"⭐ = Spot On (+{PTS_SPOT_ON}) • {LEAGUE_NAME} ENGINE")
+        pages[-1].timestamp = datetime.now(timezone.utc)
+        notes = []
+        for page in pages:
+            notes.append(await post_to(i, RESULT_CHANNELS[comp], "Matchday results", embed=page))
+        notes = list(dict.fromkeys(notes))
 
         # 2) league table (separate message, table channel)
         notes.append(await post_to(i, TABLE_CHANNELS[comp], "League table",
@@ -944,6 +1030,9 @@ async def matchdaygameresults(i: discord.Interaction, competition: str = "league
     if not md:
         return await i.response.send_message("No open matchday for that competition.", ephemeral=True)
     matches = q("SELECT * FROM matches WHERE matchday_id=? ORDER BY idx", (md["id"],))
+    if len(matches) > PAGE:
+        return await i.response.send_message("Enter the scores in groups. Points are awarded once all are in.",
+                                             view=result_pages(competition, md, matches), ephemeral=True)
     await i.response.send_modal(ResultsModal(competition, md, matches))
 
 
