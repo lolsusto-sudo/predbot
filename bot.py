@@ -919,6 +919,7 @@ class ResultsModal(discord.ui.Modal):
             else:
                 entered[m["id"]] = (int(f.group(1)), int(f.group(2)))
         if q1("SELECT status FROM matchdays WHERE id=?", (self.md["id"],))["status"] != "open":
+            self.comp = None   # stops add-ons from posting this matchday's results a second time
             return await i.response.send_message("That matchday is already closed.", ephemeral=True)
         draft = RESULT_DRAFTS.setdefault(self.md["id"], {})
         draft.update(entered)
@@ -968,7 +969,7 @@ class ResultsModal(discord.ui.Modal):
         icons = ["🔥", "⚡", "✨", "🌙", "💤"]
         for n, pts in enumerate(sorted(tiers, reverse=True)):
             rows = sorted(tiers[pts], key=lambda t: (-t[0], t[1]["code"]))
-            val = "  ".join(f"<@&{c['role_id']}>" + (f" {'⭐' * so}" if 0 < so <= 5 else f" ⭐×{so}" if so else "")
+            val = "  ".join(f"<@&{c['role_id']}>" + (f" {'⭐' * min(so, 5)}" if so else "")
                             for so, c in rows)
             if n % 5 == 0:
                 pages.append(discord.Embed(color=info["color"]))
