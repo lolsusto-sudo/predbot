@@ -176,7 +176,44 @@ def is_admin(i):
 async def deny(i):
     await i.response.send_message("⛔ Admins only.", ephemeral=True)
 
-def parse_kickoff(text):
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+def next_weekday(word, start):
+    """'fri' or 'friday' -> the first such date on or after `start`, else None."""
+    word = word.strip().lower()
+    for n, name in enumerate(WEEKDAYS):
+        if word in (name, name[:3]):
+            return start + timedelta(days=(n - start.weekday()) % 7)
+    return None
+
+def parse_day(text):
+    """today, tomorrow, Saturday, 09/01, 09/01/2027 or 2027-01-09 -> date, else None."""
+    s = text.strip().lower()
+    today = datetime.now(TZ).date()
+    if s == "today":
+        return today
+    if s == "tomorrow":
+        return today + timedelta(days=1)
+    d = next_weekday(s, today)
+    if d:
+        return d
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            pass
+    m = re.fullmatch(r"(\d{1,2})[/.](\d{1,2})", s)
+    if m:   # no year given: the next time that date comes round
+        for year in (today.year, today.year + 1):
+            try:
+                d = today.replace(year=year, month=int(m[2]), day=int(m[1]))
+            except ValueError:
+                continue
+            if d >= today:
+                return d
+    return None
+
+def parse_kickoff(text, day=None):
     s = re.sub(r"\s+", " ", text.strip().upper())
     now = datetime.now(TZ)
     for fmt in ("%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M"):
@@ -184,14 +221,21 @@ def parse_kickoff(text):
             return int(datetime.strptime(s, fmt).replace(tzinfo=TZ).timestamp())
         except ValueError:
             pass
+    # optional weekday in front of the time, e.g. "SUN 18:00"
+    weekday = None
+    first, _, rest = s.partition(" ")
+    found = next_weekday(first, day or now.date())
+    if found:
+        weekday, s = found, rest
     for fmt in ("%H:%M", "%I:%M%p", "%I:%M %p", "%I%p", "%I %p"):
         try:
             t = datetime.strptime(s, fmt)
         except ValueError:
             continue
-        dt = now.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
-        if dt < now:
-            dt += timedelta(days=1)
+        base = weekday or day or now.date()
+        dt = datetime(base.year, base.month, base.day, t.hour, t.minute, tzinfo=TZ)
+        if dt < now and not day:
+            dt += timedelta(days=7 if weekday else 1)
         return int(dt.timestamp())
     return None
 
@@ -707,9 +751,9 @@ class SendMatchdayModal(discord.ui.Modal):
         placeholder="Arsenal vs Chelsea | 20:00\nLiverpool vs Man City | 8:30pm",
         max_length=1000)
 
-    def __init__(self, comp):
+    def __init__(self, comp, day=None):
         super().__init__(title=f"Send {COMPS[comp]['label']} matchday")
-        self.comp = comp
+        self.comp, self.day = comp, day
 
     async def on_submit(self, i: discord.Interaction):
         comp, now = self.comp, time.time()
@@ -723,7 +767,7 @@ class SendMatchdayModal(discord.ui.Modal):
                 continue
             teams, _, t = line.rpartition("|")
             sides = re.split(r"\s+(?:vs\.?|v)\s+", teams.strip(), flags=re.I)
-            ko = parse_kickoff(t)
+            ko = parse_kickoff(t, self.day)
             if len(sides) != 2 or not all(sides):
                 errors.append(f"Line {n}: write it as `Home vs Away | 20:00`")
             elif ko is None:
@@ -765,17 +809,24 @@ class SendMatchdayModal(discord.ui.Modal):
 
 
 @tree.command(name="sendmatchday", description="(Admin) Post a new matchday")
-@app_commands.describe(competition="League, UCL or NL (default League)")
+@app_commands.describe(competition="League, UCL or NL (default League)",
+                       day="First match day: today, tomorrow, Saturday or 09/01")
 @app_commands.choices(competition=COMP_CHOICES)
 @app_commands.guild_only()
 @app_commands.default_permissions(manage_guild=True)
-async def sendmatchday(i: discord.Interaction, competition: str = "league"):
+async def sendmatchday(i: discord.Interaction, competition: str = "league", day: str = None):
     if not is_admin(i):
         return await deny(i)
     if season_ended(i.guild.id):
         return await i.response.send_message(
             f"Season {get_season(i.guild.id)} is closed. Use `/startseason` first.", ephemeral=True)
-    await i.response.send_modal(SendMatchdayModal(competition))
+    start = None
+    if day:
+        start = parse_day(day)
+        if not start or start < datetime.now(TZ).date():
+            return await i.response.send_message(
+                "❌ Use a day that isn't in the past: `today`, `tomorrow`, `Saturday` or `09/01`.", ephemeral=True)
+    await i.response.send_modal(SendMatchdayModal(competition, start))
 
 
 # ───────────── RESULTS ─────────────
