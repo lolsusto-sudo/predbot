@@ -9,6 +9,7 @@ import io
 import json
 import random
 import re
+from datetime import datetime
 
 import discord
 from discord import app_commands
@@ -23,6 +24,7 @@ PER_TROPHY = 0        # extra points for each trophy won, on top of the trophy's
 ACC_PER_POINT = 10    # 10% accuracy = 1 point
 RATING_SCALE = 250    # smaller = overalls climb faster (bot.py's own value is 1000)
 PREDICTIONS_CHANNEL = "predictions-general"   # locked predictions are posted here
+TOTW_CHANNEL = "team-of-the-week"
 
 TEAMS = {"D": "DUBAI", "A": "AURA", "J": "JEET FC", "F": "FORAMEN MAGNIUM", "V": "VFC",
          "R": "RSA", "E": "VELVYNE", "P": "PUTA BARCA FC"}
@@ -159,7 +161,8 @@ def fixtures_embed(guild_id, season, number, scores=None):
 
 
 async def post_totw(i, comp, md):
-    """Top 3 players of a League matchday. Each one's club gets +1 overall (once per club per matchday)."""
+    """Top 3 players of a League matchday, posted at most once a week (Monday-Sunday, Polish time).
+    Each one's club gets +1 overall, which is also posted in the ratings channel."""
     if comp != "league":
         return None
     players = {}
@@ -170,7 +173,8 @@ async def post_totw(i, comp, md):
             p["so"] += r["so"]
     top = sorted((x for x in players.items() if x[1]["pts"] > 0),
                  key=lambda x: (-x[1]["pts"], -x[1]["so"], x[0]))[:3]
-    gid, done_key = i.guild.id, f"totw:{md['id']}"
+    year, week, _ = datetime.now(B.TZ).isocalendar()
+    gid, done_key = i.guild.id, f"totw:{year}-W{week:02d}"
     if not top or B.q1("SELECT 1 FROM settings WHERE guild_id=? AND key=?", (gid, done_key)):
         return None
     B.set_setting(gid, done_key, 1)
@@ -206,8 +210,14 @@ async def post_totw(i, comp, md):
     emb = discord.Embed(title=f"⭐ TEAM OF THE WEEK • League MD{md['number']}",
                         description="\n".join(lines), color=B.COMPS[comp]["color"])
     emb.set_image(url="attachment://totw.png")
-    return await B.post_to(i, B.MOTM_CHANNEL, "Team of the Week", embed=emb,
-                           file=discord.File(buf, filename="totw.png"))
+    notes = [await B.post_to(i, TOTW_CHANNEL, "Team of the Week", embed=emb,
+                             file=discord.File(buf, filename="totw.png"))]
+    ups = [f"📈 <@&{rid}> **{old} → {new}** · {ratings[rid][1]}" for rid, (old, new) in boosts.items() if new > old]
+    if ups:
+        up_emb = discord.Embed(title=f"{B.LEAGUE_NAME} ENGINE • RATING UPDATES • Team of the Week",
+                               description="\n".join(ups), color=0x2ECC71)
+        notes.append(await B.post_to(i, B.RATINGS_CHANNEL, "Team of the Week ratings", embed=up_emb))
+    return "\n".join(notes)
 
 
 def setup(bot_module):
